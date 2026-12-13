@@ -1,0 +1,166 @@
+mod terminal_tests_expected;
+
+import ( std.io, terminal_tests_support )
+
+/**
+ * The expected texts of rich's tests, copied from its test files by a script (tools/make_expected2.py in the
+ * port's scratch folder): a function per expected text, the escape character written as \v and turned into 27
+ * by esc(). Nothing here is written by hand.
+ */
+class expected {
+    /** rich's expected text `table_render` */
+    static def table_render() : string {
+        return esc("test table\n┏━━━━━━┳┳┓\n┃ foo  ┃┃┃\n┡━━━━━━╇╇┩\n│ Ave… │││\n└──────┴┴┘\n  table   \n caption  \n  test table   \n┏━━━━━━━━━━━┳┳┓\n┃ foo       ┃┃┃\n┡━━━━━━━━━━━╇╇┩\n│ Averlong… │││\n└───────────┴┴┘\n table caption \n     test table     \n┏━━━━━━━━━━━━━━━━┳┳┓\n┃ foo            ┃┃┃\n┡━━━━━━━━━━━━━━━━╇╇┩\n│ Averlongwordg… │││\n└────────────────┴┴┘\n   table caption    \n       test table        \n┏━━━━━━━━━━━━━━━━━━━━━┳┳┓\n┃ foo                 ┃┃┃\n┡━━━━━━━━━━━━━━━━━━━━━╇╇┩\n│ Averlongwordgoeshe… │││\n└─────────────────────┴┴┘\n      table caption      \n          test table          \n┏━━━━━━━━━━━━━━━━━━━━━━┳━━┳━━┓\n┃ foo                  ┃  ┃  ┃\n┡━━━━━━━━━━━━━━━━━━━━━━╇━━╇━━┩\n│ Averlongwordgoeshere │  │  │\n└──────────────────────┴──┴──┘\n        table caption         \n            test table             \n┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━┳━━━━┓\n┃ foo                  ┃ bar ┃ b… ┃\n┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━╇━━━━┩\n│ Averlongwordgoeshere │ ba… │    │\n│                      │ pa… │    │\n└──────────────────────┴─────┴────┘\n           table caption           \n               test table               \n┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━┓\n┃ foo                  ┃   bar   ┃ baz ┃\n┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━┩\n│ Averlongwordgoeshere │ banana  │     │\n│                      │ pancak… │     │\n└──────────────────────┴─────────┴─────┘\n             table caption              \n                 test table                  \n┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━┓\n┃ foo                  ┃     bar      ┃ baz ┃\n┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━┩\n│ Averlongwordgoeshere │    banana    │     │\n│                      │   pancakes   │     │\n└──────────────────────┴──────────────┴─────┘\n                table caption                \n                    test table                    \n┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━┓\n┃ foo                   ┃       bar        ┃ baz ┃\n┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━┩\n│ Averlongwordgoeshere  │ banana pancakes  │     │\n└───────────────────────┴──────────────────┴─────┘\n                  table caption                   \n                      test table                       \n┏━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━┓\n┃ foo                      ┃        bar         ┃ baz ┃\n┡━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━┩\n│ Averlongwordgoeshere     │  banana pancakes   │     │\n└──────────────────────────┴────────────────────┴─────┘\n                     table caption                     \n                   test table                               \n┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━┓            \n┃ foo                  ┃       bar       ┃ baz ┃            \n┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━┩            \n│ Averlongwordgoeshere │ banana pancakes │     │            \n└──────────────────────┴─────────────────┴─────┘            \n                 table caption                              \n                         test table                         \n      ┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━┓      \n      ┃ foo                  ┃       bar       ┃ baz ┃      \n      ┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━┩      \n      │ Averlongwordgoeshere │ banana pancakes │     │      \n      └──────────────────────┴─────────────────┴─────┘      \n                       table caption                        \n                               test table                   \n            ┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━┓\n            ┃ foo                  ┃       bar       ┃ baz ┃\n            ┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━┩\n            │ Averlongwordgoeshere │ banana pancakes │     │\n            └──────────────────────┴─────────────────┴─────┘\n                             table caption                  \n                        test table                         \n┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━┳━━━━━━━━━━┓\n┃ foo                  ┃       bar       ┃ baz ┃          ┃\n┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━╇━━━━━━━━━━┩\n│ Averlongwordgoeshere │ banana pancakes │     │          │\n│ Coffee               │                 │     │          │\n│ Coffee               │    Chocolate    │     │ cinnamon │\n└──────────────────────┴─────────────────┴─────┴──────────┘\n                       table caption                       \n                        test table                         \n┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━┳━━━━━━━━━━┓\n┃ foo                  ┃       bar       ┃ baz ┃          ┃\n┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━╇━━━━━━━━━━┩\n│ Averlongwordgoeshere │ banana pancakes │     │          │\n├──────────────────────┼─────────────────┼─────┼──────────┤\n│ Coffee               │                 │     │          │\n├──────────────────────┼─────────────────┼─────┼──────────┤\n│ Coffee               │    Chocolate    │     │ cinnamon │\n└──────────────────────┴─────────────────┴─────┴──────────┘\n                       table caption                       \n                        test table                         \n┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━┳━━━━━━━━━━┓\n┃ foo                  ┃       bar       ┃ baz ┃          ┃\n┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━╇━━━━━━━━━━┩\n│ Averlongwordgoeshere │ banana pancakes │     │          │\n├──────────────────────┼─────────────────┼─────┼──────────┤\n│ Coffee               │                 │     │          │\n├──────────────────────┼─────────────────┼─────┼──────────┤\n│ Coffee               │    Chocolate    │     │ cinnamon │\n├──────────────────────┼─────────────────┼─────┼──────────┤\n│ total                │                 │     │          │\n└──────────────────────┴─────────────────┴─────┴──────────┘\n                       table caption                       \n                       test table                        \n foo                  ┃       bar       ┃ baz ┃          \n━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━╇━━━━━━━━━━\n Averlongwordgoeshere │ banana pancakes │     │          \n──────────────────────┼─────────────────┼─────┼──────────\n Coffee               │                 │     │          \n──────────────────────┼─────────────────┼─────┼──────────\n Coffee               │    Chocolate    │     │ cinnamon \n──────────────────────┼─────────────────┼─────┼──────────\n total                │                 │     │          \n                      table caption                      \n                       test table                        \n                      ┃                 ┃     ┃          \n foo                  ┃       bar       ┃ baz ┃          \n                      ┃                 ┃     ┃          \n━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━╇━━━━━━━━━━\n                      │                 │     │          \n Averlongwordgoeshere │ banana pancakes │     │          \n                      │                 │     │          \n──────────────────────┼─────────────────┼─────┼──────────\n                      │                 │     │          \n Coffee               │                 │     │          \n                      │                 │     │          \n──────────────────────┼─────────────────┼─────┼──────────\n                      │                 │     │          \n Coffee               │    Chocolate    │     │ cinnamon \n                      │                 │     │          \n──────────────────────┼─────────────────┼─────┼──────────\n                      │                 │     │          \n total                │                 │     │          \n                      │                 │     │          \n                      table caption                      \n     test table     \n                 ┃┃┃\n foo             ┃┃┃\n                 ┃┃┃\n━━━━━━━━━━━━━━━━━╇╇╇\n                 │││\n Averlongwordgo… │││\n                 │││\n─────────────────┼┼┼\n                 │││\n Coffee          │││\n                 │││\n─────────────────┼┼┼\n                 │││\n Coffee          │││\n                 │││\n─────────────────┼┼┼\n                 │││\n total           │││\n                 │││\n   table caption    \n      test table      \n          ┃         ┃┃\n foo      ┃   bar   ┃┃\n          ┃         ┃┃\n━━━━━━━━━━╇━━━━━━━━━╇╇\n          │         ││\n Averlon… │ banana… ││\n          │         ││\n──────────┼─────────┼┼\n          │         ││\n Coffee   │         ││\n          │         ││\n──────────┼─────────┼┼\n          │         ││\n Coffee   │ Chocol… ││\n          │         ││\n──────────┼─────────┼┼\n          │         ││\n total    │         ││\n          │         ││\n    table caption     \n                         test table                         \nfoo                      ┃        bar        ┃ baz┃         \n━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━╇━━━━╇━━━━━━━━━\nAverlongwordgoeshere     │  banana pancakes  │    │         \n                         │                   │    │         \nCoffee                   │                   │    │         \n                         │                   │    │         \nCoffee                   │     Chocolate     │    │cinnamon \n─────────────────────────┼───────────────────┼────┼─────────\ntotal                    │                   │    │         \n                       table caption                        \n");
+    }
+
+    /** rich's expected text `table_vertical_align` */
+    static def table_vertical_align() : string {
+        return esc("┌─────┬─────┐\n│ foo │ bar │\n│     │ bar │\n│     │ bar │\n│     │ bar │\n│     │ bar │\n└─────┴─────┘\n\n┌─────┬─────┐\n│     │ bar │\n│     │ bar │\n│ foo │ bar │\n│     │ bar │\n│     │ bar │\n└─────┴─────┘\n\n┌─────┬─────┐\n│     │ bar │\n│     │ bar │\n│     │ bar │\n│     │ bar │\n│ foo │ bar │\n└─────┴─────┘\n\n");
+    }
+
+    /** rich's expected text `table_section` */
+    static def table_section() : string {
+        return esc("┏━━━━━━┓\n┃ foo  ┃\n┡━━━━━━┩\n│ row1 │\n│ row2 │\n├──────┤\n│ row3 │\n│ row4 │\n├──────┤\n│ row5 │\n└──────┘\n");
+    }
+
+    /** rich's expected text `columns_render` */
+    static def columns_render() : string {
+        return esc("────────────────────────────────────────────── empty ───────────────────────────────────────────────\n───────────────────────────────────────────── optimal ──────────────────────────────────────────────\nUrsus americanus           American buffalo       Bison bison            American crow          \nCorvus brachyrhynchos      American marten        Martes americana       American racer         \nColuber constrictor        American woodcock      Scolopax minor         Anaconda (unidentified)\nEunectes sp.               Andean goose           Chloephaga melanoptera Ant                    \nAnteater, australian spiny Tachyglossus aculeatus Anteater, giant        Myrmecophaga tridactyla\n───────────────────────────────────────── optimal, expand ──────────────────────────────────────────\nUrsus americanus             American buffalo        Bison bison             American crow          \nCorvus brachyrhynchos        American marten         Martes americana        American racer         \nColuber constrictor          American woodcock       Scolopax minor          Anaconda (unidentified)\nEunectes sp.                 Andean goose            Chloephaga melanoptera  Ant                    \nAnteater, australian spiny   Tachyglossus aculeatus  Anteater, giant         Myrmecophaga tridactyla\n────────────────────────────────────── column first, optimal ───────────────────────────────────────\nUrsus americanus      American marten     Scolopax minor          Ant                       \nAmerican buffalo      Martes americana    Anaconda (unidentified) Anteater, australian spiny\nBison bison           American racer      Eunectes sp.            Tachyglossus aculeatus    \nAmerican crow         Coluber constrictor Andean goose            Anteater, giant           \nCorvus brachyrhynchos American woodcock   Chloephaga melanoptera  Myrmecophaga tridactyla   \n─────────────────────────────────── column first, right to left ────────────────────────────────────\nAnt                        Scolopax minor          American marten     Ursus americanus     \nAnteater, australian spiny Anaconda (unidentified) Martes americana    American buffalo     \nTachyglossus aculeatus     Eunectes sp.            American racer      Bison bison          \nAnteater, giant            Andean goose            Coluber constrictor American crow        \nMyrmecophaga tridactyla    Chloephaga melanoptera  American woodcock   Corvus brachyrhynchos\n────────────────────────────────────── equal columns, expand ───────────────────────────────────────\nChloephaga melanoptera                American racer                    Ursus americanus            \nAnt                                   Coluber constrictor               American buffalo            \nAnteater, australian spiny            American woodcock                 Bison bison                 \nTachyglossus aculeatus                Scolopax minor                    American crow               \nAnteater, giant                       Anaconda (unidentified)           Corvus brachyrhynchos       \nMyrmecophaga tridactyla               Eunectes sp.                      American marten             \n                                      Andean goose                      Martes americana            \n─────────────────────────────────────────── fixed width ────────────────────────────────────────────\nAnteater,        Eunectes sp.     Coluber          Corvus           Ursus americanus\naustralian spiny                  constrictor      brachyrhynchos                   \nTachyglossus     Andean goose     American         American marten  American buffalo\naculeatus                         woodcock                                          \nAnteater, giant  Chloephaga       Scolopax minor   Martes americana Bison bison     \n                 melanoptera                                                        \nMyrmecophaga     Ant              Anaconda         American racer   American crow   \ntridactyla                        (unidentified)                                    \n\n");
+    }
+
+    /** rich's expected text `columns_align` */
+    static def columns_align() : string {
+        return esc("───────────────────────────────────────────── no align ─────────────────────────────────────────────\n┌───┐                      ┌───┐                     ┌───┐                     ┌───┐                \n│foo│                      │foo│                     │foo│                     │foo│                \n└───┘                      └───┘                     └───┘                     └───┘                \n──────────────────────────────────────────── left align ────────────────────────────────────────────\n┌───┐                      ┌───┐                     ┌───┐                     ┌───┐                \n│foo│                      │foo│                     │foo│                     │foo│                \n└───┘                      └───┘                     └───┘                     └───┘                \n─────────────────────────────────────────── center align ───────────────────────────────────────────\n          ┌───┐                      ┌───┐                     ┌───┐                   ┌───┐        \n          │foo│                      │foo│                     │foo│                   │foo│        \n          └───┘                      └───┘                     └───┘                   └───┘        \n─────────────────────────────────────────── right align ────────────────────────────────────────────\n                     ┌───┐                     ┌───┐                     ┌───┐                 ┌───┐\n                     │foo│                     │foo│                     │foo│                 │foo│\n                     └───┘                     └───┘                     └───┘                 └───┘\n");
+    }
+
+    /** rich's expected text `rule_render` */
+    static def rule_render() : string {
+        return esc("\v[92m────────────────\v[0m\n\v[92m───── \v[0mfoo\v[92m ──────\v[0m\n\v[92m───── \v[0m\v[1mfoo\v[0m\v[92m ──────\v[0m\n\v[92m─ \v[0mfoobarbazeg…\v[92m ─\v[0m\n");
+    }
+
+    /** rich's expected text `rule_align` */
+    static def rule_align() : string {
+        return esc("───── foo ──────\nfoo ────────────\n───── foo ──────\n──────────── foo\n────────────────\n");
+    }
+
+    /** rich's expected text `rule_characters` */
+    static def rule_characters() : string {
+        return esc("+*+*+*+*+*+*+*+*\n+*+*+ foo +*+*+*\n.,.,.,.,.,.,.,.,\n");
+    }
+
+    /** rich's expected text `tree_styled` */
+    static def tree_styled() : string {
+        return esc("foo\n├── \v[3mbar\v[0m\n\v[44m├── \v[0m\v[44mbaz\v[0m\n\v[44m│   \v[0m\v[31;44m┣━━ \v[0m\v[44m1\v[0m\n\v[44m│   \v[0m\v[31;44m┗━━ \v[0m\v[44m2\v[0m\n└── egg\n");
+    }
+
+    /** rich's expected text `tree_hide_root` */
+    static def tree_hide_root() : string {
+        return esc("\v[3mbar\v[0m\n\v[44mbaz\v[0m\n\v[31;44m┣━━ \v[0m\v[44m1\v[0m\n\v[31;44m┗━━ \v[0m\v[44m2\v[0m\negg\n");
+    }
+
+    /** rich's expected text `panel_title_text` */
+    static def panel_title_text() : string {
+        return esc("╭────────────────────\v[31m title \v[0m─────────────────────╮\n│ Hello, World                                   │\n╰───────────────────\v[1;35m subtitle \v[0m───────────────────╯\n");
+    }
+
+    /** rich's expected text `panel_border_color` */
+    static def panel_border_color() : string {
+        return esc("\v[34m╭─\v[0m\v[34m───────────────────\v[0m\v[31m title \v[0m\v[34m────────────────────\v[0m\v[34m─╮\v[0m\n\v[34m│\v[0m Hello, World                                   \v[34m│\v[0m\n\v[34m╰─\v[0m\v[34m──────────────────\v[0m\v[1;35m subtitle \v[0m\v[34m──────────────────\v[0m\v[34m─╯\v[0m\n");
+    }
+
+    /** rich's expected text `panel_background` */
+    static def panel_background() : string {
+        return esc("\v[44m╭─\v[0m\v[44m───────────────────\v[0m\v[31;44m title \v[0m\v[44m────────────────────\v[0m\v[44m─╮\v[0m\n\v[44m│\v[0m\v[44m \v[0m\v[44mHello, World\v[0m\v[44m                                  \v[0m\v[44m \v[0m\v[44m│\v[0m\n\v[44m╰─\v[0m\v[44m──────────────────\v[0m\v[1;35;44m subtitle \v[0m\v[44m──────────────────\v[0m\v[44m─╯\v[0m\n");
+    }
+
+    /** rich's expected text `progress_expand_bar` */
+    static def progress_expand_bar() : string {
+        return esc("\v[?25l\v[38;5;237m━━━━━━━━━━\v[0m\r\v[2K\v[38;5;237m━━━━━━━━━━\v[0m\n\v[?25h");
+    }
+
+    /** rich's expected text `progress_pulse` */
+    static def progress_pulse() : string {
+        return esc("\v[?25l\v[38;2;153;48;86m━\v[0m\v[38;2;183;44;94m━\v[0m\v[38;2;209;42;102m━\v[0m\v[38;2;230;39;108m━\v[0m\v[38;2;244;38;112m━\v[0m\v[38;2;249;38;114m━\v[0m\v[38;2;244;38;112m━\v[0m\v[38;2;230;39;108m━\v[0m\v[38;2;209;42;102m━\v[0m\v[38;2;183;44;94m━\v[0m\r\v[2K\v[38;2;153;48;86m━\v[0m\v[38;2;183;44;94m━\v[0m\v[38;2;209;42;102m━\v[0m\v[38;2;230;39;108m━\v[0m\v[38;2;244;38;112m━\v[0m\v[38;2;249;38;114m━\v[0m\v[38;2;244;38;112m━\v[0m\v[38;2;230;39;108m━\v[0m\v[38;2;209;42;102m━\v[0m\v[38;2;183;44;94m━\v[0m\n\v[?25h");
+    }
+
+    /** rich's expected text `progress_render` */
+    static def progress_render() : string {
+        return esc("\v[?25lfoo  \v[38;5;237m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m  0%\v[0m \v[36m-:--:--\v[0m\nbar  \v[38;2;249;38;114m━━━━━━━━━━━━━━━━━━━━━\v[0m\v[38;5;237m╺\v[0m\v[38;5;237m━━━━━━━━━━━━━━━━━━\v[0m \v[35m 53%\v[0m \v[36m-:--:--\v[0m\nfoo2 \v[38;2;114;156;31m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m100%\v[0m \v[36m0:00:00\v[0m\r\v[2K\v[1A\v[2K\v[1A\v[2Kfoo  \v[38;5;237m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m  0%\v[0m \v[36m-:--:--\v[0m\nbar  \v[38;2;249;38;114m━━━━━━━━━━━━━━━━━━━━━\v[0m\v[38;5;237m╺\v[0m\v[38;5;237m━━━━━━━━━━━━━━━━━━\v[0m \v[35m 53%\v[0m \v[36m-:--:--\v[0m\nfoo2 \v[38;2;114;156;31m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m100%\v[0m \v[36m0:00:00\v[0m\n\v[?25h");
+    }
+
+    /** rich's expected text `progress_track` */
+    static def progress_track() : string {
+        return esc("\v[?25l\r\v[2Ktest \v[38;5;237m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m  0%\v[0m \v[36m-:--:--\v[0m\r\v[2Ktest \v[38;2;249;38;114m━━━━━━━━━━━━━\v[0m\v[38;5;237m╺\v[0m\v[38;5;237m━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m 33%\v[0m \v[36m-:--:--\v[0m\r\v[2Ktest \v[38;2;249;38;114m━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m\v[38;2;249;38;114m╸\v[0m\v[38;5;237m━━━━━━━━━━━━━\v[0m \v[35m 67%\v[0m \v[36m0:00:06\v[0m\r\v[2Ktest \v[38;2;114;156;31m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m100%\v[0m \v[33m0:00:19\v[0m\r\v[2Ktest \v[38;2;114;156;31m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m100%\v[0m \v[33m0:00:19\v[0m\n\v[?25h");
+    }
+
+    /** rich's expected text `progress_progress_track` */
+    static def progress_progress_track() : string {
+        return esc("\v[?25l\r\v[2Ktest \v[38;5;237m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m  0%\v[0m \v[36m-:--:--\v[0m\r\v[2Ktest \v[38;2;249;38;114m━━━━━━━━━━━━━\v[0m\v[38;5;237m╺\v[0m\v[38;5;237m━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m 33%\v[0m \v[36m-:--:--\v[0m\r\v[2Ktest \v[38;2;249;38;114m━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m\v[38;2;249;38;114m╸\v[0m\v[38;5;237m━━━━━━━━━━━━━\v[0m \v[35m 67%\v[0m \v[36m0:00:06\v[0m\r\v[2Ktest \v[38;2;114;156;31m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m100%\v[0m \v[36m0:00:00\v[0m\r\v[2Ktest \v[38;2;114;156;31m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\v[0m \v[35m100%\v[0m \v[36m0:00:00\v[0m\n\v[?25h");
+    }
+
+    /** rich's expected text `progress_columns` */
+    static def progress_columns() : string {
+        return esc("\v[?25ltest foo \v[38;5;237m━━━━━━━━━━\v[0m \v[36m-:--:--\v[0m \v[33m0:00:07\v[0m \v[32m0 bytes\v[0m \v[32m10 bytes\v[0m \v[32m0/10 bytes\v[0m \v[31m?\v[0m \v[32m 0/10\v[0m \v[32m 0 of 10\v[0m\ntest bar \v[38;5;237m━━━━━━━━━━\v[0m \v[36m-:--:--\v[0m \v[33m0:00:18\v[0m \v[32m0 bytes\v[0m \v[32m7 bytes \v[0m \v[32m0/7 bytes \v[0m \v[31m?\v[0m \v[32m0/7  \v[0m \v[32m0 of 7  \v[0m\r\v[2K\v[1A\v[2Kfoo\ntest foo \v[38;5;237m━━━━━━━━━━\v[0m \v[36m-:--:--\v[0m \v[33m0:00:07\v[0m \v[32m0 bytes\v[0m \v[32m10 bytes\v[0m \v[32m0/10 bytes\v[0m \v[31m?\v[0m \v[32m 0/10\v[0m \v[32m 0 of 10\v[0m\ntest bar \v[38;5;237m━━━━━━━━━━\v[0m \v[36m-:--:--\v[0m \v[33m0:00:18\v[0m \v[32m0 bytes\v[0m \v[32m7 bytes \v[0m \v[32m0/7 bytes \v[0m \v[31m?\v[0m \v[32m0/7  \v[0m \v[32m0 of 7  \v[0m\r\v[2K\v[1A\v[2K\v[2;36m[TIME]\v[0m\v[2;36m \v[0mhello                                                                    \ntest foo \v[38;5;237m━━━━━━━━━━\v[0m \v[36m-:--:--\v[0m \v[33m0:00:07\v[0m \v[32m0 bytes\v[0m \v[32m10 bytes\v[0m \v[32m0/10 bytes\v[0m \v[31m?\v[0m \v[32m 0/10\v[0m \v[32m 0 of 10\v[0m\ntest bar \v[38;5;237m━━━━━━━━━━\v[0m \v[36m-:--:--\v[0m \v[33m0:00:18\v[0m \v[32m0 bytes\v[0m \v[32m7 bytes \v[0m \v[32m0/7 bytes \v[0m \v[31m?\v[0m \v[32m0/7  \v[0m \v[32m0 of 7  \v[0m\r\v[2K\v[1A\v[2Kworld\ntest foo \v[38;5;237m━━━━━━━━━━\v[0m \v[36m-:--:--\v[0m \v[33m0:00:07\v[0m \v[32m0 bytes\v[0m \v[32m10 bytes\v[0m \v[32m0/10 bytes\v[0m \v[31m?\v[0m \v[32m 0/10\v[0m \v[32m 0 of 10\v[0m\ntest bar \v[38;5;237m━━━━━━━━━━\v[0m \v[36m-:--:--\v[0m \v[33m0:00:18\v[0m \v[32m0 bytes\v[0m \v[32m7 bytes \v[0m \v[32m0/7 bytes \v[0m \v[31m?\v[0m \v[32m0/7  \v[0m \v[32m0 of 7  \v[0m\r\v[2K\v[1A\v[2Ktest foo \v[38;2;114;156;31m━━━━━━━\v[0m \v[36m0:00:00\v[0m \v[33m0:00:34\v[0m \v[32m12     \v[0m \v[32m10     \v[0m \v[32m12/10   \v[0m \v[31m1      \v[0m \v[32m12/10\v[0m \v[32m12 of 10\v[0m\n                                 \v[32mbytes  \v[0m \v[32mbytes  \v[0m \v[32mbytes   \v[0m \v[31mbyte/s \v[0m               \ntest bar \v[38;2;114;156;31m━━━━━━━\v[0m \v[36m0:00:00\v[0m \v[33m0:00:29\v[0m \v[32m16     \v[0m \v[32m7 bytes\v[0m \v[32m16/7    \v[0m \v[31m2      \v[0m \v[32m16/7 \v[0m \v[32m16 of 7 \v[0m\n                                 \v[32mbytes  \v[0m         \v[32mbytes   \v[0m \v[31mbytes/s\v[0m               \r\v[2K\v[1A\v[2K\v[1A\v[2K\v[1A\v[2Ktest foo \v[38;2;114;156;31m━━━━━━━\v[0m \v[36m0:00:00\v[0m \v[33m0:00:34\v[0m \v[32m12     \v[0m \v[32m10     \v[0m \v[32m12/10   \v[0m \v[31m1      \v[0m \v[32m12/10\v[0m \v[32m12 of 10\v[0m\n                                 \v[32mbytes  \v[0m \v[32mbytes  \v[0m \v[32mbytes   \v[0m \v[31mbyte/s \v[0m               \ntest bar \v[38;2;114;156;31m━━━━━━━\v[0m \v[36m0:00:00\v[0m \v[33m0:00:29\v[0m \v[32m16     \v[0m \v[32m7 bytes\v[0m \v[32m16/7    \v[0m \v[31m2      \v[0m \v[32m16/7 \v[0m \v[32m16 of 7 \v[0m\n                                 \v[32mbytes  \v[0m         \v[32mbytes   \v[0m \v[31mbytes/s\v[0m               \n\v[?25h\r\v[1A\v[2K\v[1A\v[2K\v[1A\v[2K\v[1A\v[2K");
+    }
+
+    /** rich's expected text `text_render` */
+    static def text_render() : string {
+        return esc("\v[1;4mWhere\v[0m\v[4m there is \v[0m\n\v[4ma \v[0m\v[3;4mWill\v[0m\v[4m, there \v[0m\n\v[4mis a Way.\v[0m\n");
+    }
+
+    /** rich's expected text `panel_0` */
+    static def panel_0() : string {
+        return esc("╭────────────────────────────────────────────────╮\n│Hello, World                                    │\n╰────────────────────────────────────────────────╯\n");
+    }
+
+    /** rich's expected text `panel_1` */
+    static def panel_1() : string {
+        return esc("╭────────────╮\n│Hello, World│\n╰────────────╯\n");
+    }
+
+    /** rich's expected text `panel_2` */
+    static def panel_2() : string {
+        return esc("╭────────────╮\n│Hello, World│\n╰────────────╯\n");
+    }
+
+    /** rich's expected text `panel_3` */
+    static def panel_3() : string {
+        return esc("╭──────╮\n│Hello,│\n│World │\n╰──────╯\n");
+    }
+
+    /** rich's expected text `panel_4` */
+    static def panel_4() : string {
+        return esc("╭────────────────────────────────────────────────╮\n│╭──────────────────────────────────────────────╮│\n││Hello, World                                  ││\n│╰──────────────────────────────────────────────╯│\n╰────────────────────────────────────────────────╯\n");
+    }
+
+    /** rich's expected text `panel_5` */
+    static def panel_5() : string {
+        return esc("╭───────────────────── FOO ──────────────────────╮\n│Hello, World                                    │\n╰────────────────────────────────────────────────╯\n");
+    }
+
+    /** rich's expected text `panel_6` */
+    static def panel_6() : string {
+        return esc("╭────────────────────────────────────────────────╮\n│Hello, World                                    │\n╰───────────────────── FOO ──────────────────────╯\n");
+    }
+
+    /** rich's expected text `table_placement_0` */
+    static def table_placement_0() : string {
+        return esc("abbbbbcbbbbbbbbbcbbbbcbbbbbd\n1Dec  2Skywalker2275M2375M 3\n4May  5Solo     5275M5393M 6\nijjjjjkjjjjjjjjjkjjjjkjjjjjl\n7Dec  8Last Jedi8262M81333M9\nqrrrrrsrrrrrrrrrsrrrrsrrrrrt\n");
+    }
+
+    /** rich's expected text `table_placement_1` */
+    static def table_placement_1() : string {
+        return esc("abbbbbcbbbbbbbbbcbbbbcbbbbbd\n1Month2Nickname 2Cost2Gross3\nefffffgfffffffffgffffgfffffh\n4Dec  5Skywalker5275M5375M 6\n4May  5Solo     5275M5393M 6\nijjjjjkjjjjjjjjjkjjjjkjjjjjl\n7Dec  8Last Jedi8262M81333M9\nqrrrrrsrrrrrrrrrsrrrrsrrrrrt\n");
+    }
+
+    /** rich's expected text `table_placement_2` */
+    static def table_placement_2() : string {
+        return esc("abbbbbcbbbbbbbbbcbbbbcbbbbbd\n1Dec  2Skywalker2275M2375M 3\n4May  5Solo     5275M5393M 6\nijjjjjkjjjjjjjjjkjjjjkjjjjjl\n4Dec  5Last Jedi5262M51333M6\nmnnnnnonnnnnnnnnonnnnonnnnnp\n7MONTH8NICKNAME 8COST8GROSS9\nqrrrrrsrrrrrrrrrsrrrrsrrrrrt\n");
+    }
+
+    /** rich's expected text `table_placement_3` */
+    static def table_placement_3() : string {
+        return esc("abbbbbcbbbbbbbbbcbbbbcbbbbbd\n1Month2Nickname 2Cost2Gross3\nefffffgfffffffffgffffgfffffh\n4Dec  5Skywalker5275M5375M 6\n4May  5Solo     5275M5393M 6\nijjjjjkjjjjjjjjjkjjjjkjjjjjl\n4Dec  5Last Jedi5262M51333M6\nmnnnnnonnnnnnnnnonnnnonnnnnp\n7MONTH8NICKNAME 8COST8GROSS9\nqrrrrrsrrrrrrrrrsrrrrsrrrrrt\n");
+    }
+
+}

@@ -1,0 +1,220 @@
+mod terminal_tests_segment;
+
+import ( std.testing, std.io, terminal, terminal_tests_support )
+
+/**
+ * terminal.segment: splitting rendered segments into lines, cropping and padding, shaping, dividing at cell
+ * positions, splitting one segment at a cell - rich's tests/test_segment.py as named rows.
+ */
+
+/** one segment as "text" or "text{style words}" */
+def seg_text(s: segment) : string {
+    if(s.look == null || s.look!!.is_null()) { return "\"" + s.text + "\""; }
+    return "\"" + s.text + "\"{" + s.look!!.to_words() + "}";
+}
+
+/** a line of segments as its segments joined with " + " */
+def line_text(line: list<segment>) : string {
+    parts := new list<string>();
+    foreach(s in line) { parts.add(seg_text(s)); }
+    return io_strings.join(parts, " + ");
+}
+
+/** lines of segments as lines joined with " / " */
+def lines_text(lines: list<list<segment> >) : string {
+    parts := new list<string>();
+    foreach(line in lines) { parts.add("[" + line_text(line) + "]"); }
+    return io_strings.join(parts, " / ");
+}
+
+def seg(text: string) : segment { return new segment(text); }
+def seg(text: string, look: style) : segment { return new segment(text, look); }
+
+def bold() : style { return style.of().bold(); }
+def italic() : style { return style.of().italic(); }
+
+def two(a: segment, b: segment) : list<segment> {
+    made := new list<segment>(); made.add(a); made.add(b); return made;
+}
+
+def three(a: segment, b: segment, c: segment) : list<segment> {
+    made := new list<segment>(); made.add(a); made.add(b); made.add(c); return made;
+}
+
+def cuts(a: _int64) : list<_int64> { made := new list<_int64>(); made.add(a); return made; }
+def cuts(a: _int64, b: _int64) : list<_int64> { made := new list<_int64>(); made.add(a); made.add(b); return made; }
+def cuts(a: _int64, b: _int64, c: _int64) : list<_int64> { made := new list<_int64>(); made.add(a); made.add(b); made.add(c); return made; }
+
+/** one row of split_cells: the text, the cut, the two expected parts */
+class cut_row {
+    name : string; text : string; at : _int64; left : string; right : string;
+    cut_row(text: string, at: _int64, left: string, right: string) {
+        self->name = text + " at " + io_strings.int_to_string(at); self->text = text; self->at = at; self->left = left; self->right = right;
+    }
+}
+
+def cut_rows() : list<cut_row> {
+    p := poo();
+    rows := new list<cut_row>();
+    rows.add(new cut_row("XX", 4, "XX", ""));
+    rows.add(new cut_row("X", 1, "X", ""));
+    rows.add(new cut_row(p, 1, " ", " "));
+    rows.add(new cut_row("XY", 1, "X", "Y"));
+    rows.add(new cut_row(p + "X", 1, " ", " X"));
+    rows.add(new cut_row(p + p, 1, " ", " " + p));
+    rows.add(new cut_row("X" + p + "Y", 2, "X ", " Y"));
+    rows.add(new cut_row("X" + p + "YZ", 2, "X ", " YZ"));
+    rows.add(new cut_row("X" + p + p + "Z", 2, "X ", " " + p + "Z"));
+    rows.add(new cut_row("X" + p + p + "Z", 3, "X" + p, p + "Z"));
+    rows.add(new cut_row("X" + p + p + "Z", 4, "X" + p + " ", " Z"));
+    rows.add(new cut_row("X" + p + p + "Z", 5, "X" + p + p, "Z"));
+    rows.add(new cut_row("X" + p + p + "Z", 6, "X" + p + p + "Z", ""));
+    rows.add(new cut_row("XYZABC" + p + p, 6, "XYZABC", p + p));
+    rows.add(new cut_row("XYZABC" + p + p, 7, "XYZABC ", " " + p));
+    rows.add(new cut_row("XYZABC" + p + p, 8, "XYZABC" + p, p));
+    rows.add(new cut_row("XYZABC" + p + p, 9, "XYZABC" + p + " ", " "));
+    rows.add(new cut_row("XYZABC" + p + p, 10, "XYZABC" + p + p, ""));
+    rows.add(new cut_row(times(p, 5), 3, p + " ", " " + times(p, 3)));
+    rows.add(new cut_row(times(p, 5), 4, p + p, times(p, 3)));
+    rows.add(new cut_row(p + "X" + p + "Y" + p + "Z" + p + "A" + p, 4, p + "X ", " Y" + p + "Z" + p + "A" + p));
+    rows.add(new cut_row("XYZABC", 4, "XYZA", "BC"));
+    rows.add(new cut_row("XYZABC", 5, "XYZAB", "C"));
+    rows.add(new cut_row("a1あ１１bcdaef", 9, "a1あ１１b", "cdaef"));
+    return rows;
+}
+
+tests "terminal.segment" {
+    test "a line end and the cell length" {
+        expect(segment.line().text).should_be("\n");
+        expect(seg("foo").cell_length()).should_be(3);
+        expect(segment.control("\r").cell_length()).should_be(0);
+        expect(seg(poo()).cell_length()).should_be(2);
+    }
+
+    test "apply_style lays a style under the segments' own" {
+        items := two(seg("foo"), seg("bar", bold()));
+        expect(segments.apply_style(items, null) == items, "nothing to apply gives the same list");
+        expect(lines_text(segments.split_lines(segments.apply_style(items, italic())))).should_be("[\"foo\"{italic} + \"bar\"{bold italic}]");
+    }
+
+    test "split_lines cuts at line ends" {
+        one := new list<segment>(); one.add(seg("Hello\nWorld"));
+        expect(lines_text(segments.split_lines(one))).should_be("[\"Hello\"] / [\"World\"]");
+    }
+
+    test "split_and_crop_lines crops to the length and pads the last line" {
+        items := two(seg("Hello\nWorld!\n"), seg("foo"));
+        expect(lines_text(segments.split_and_crop_lines(items, 4, null, true, true))).should_be("[\"Hell\" + \"\n\"] / [\"Worl\" + \"\n\"] / [\"foo\" + \" \"]");
+    }
+
+    test "adjust_line_length pads, crops or leaves alone" {
+        line := new list<segment>(); line.add(seg("Hello", style.of().color("red")));
+        expect(line_text(segments.adjust_line_length(line, 10, style.of().color("blue"), true))).should_be("\"Hello\"{red} + \"     \"{blue}");
+        line2 := two(seg("H"), seg("ello, World!"));
+        expect(line_text(segments.adjust_line_length(line2, 5, null, true))).should_be("\"H\" + \"ello\"");
+        line3 := new list<segment>(); line3.add(seg("Hello"));
+        expect(line_text(segments.adjust_line_length(line3, 5, null, true))).should_be("\"Hello\"");
+    }
+
+    test "the length and the shape of lines" {
+        expect(segments.get_line_length(two(seg("foo"), seg("bar")))).should_be(6);
+        lines := new list<list<segment> >();
+        one := new list<segment>(); one.add(seg("Hello")); lines.add(one);
+        shape := segments.get_shape(lines);
+        expect(shape[0]).should_be(5);
+        expect(shape[1]).should_be(1);
+        other := new list<segment>(); other.add(seg("World!")); lines.add(other);
+        shape = segments.get_shape(lines);
+        expect(shape[0]).should_be(6);
+        expect(shape[1]).should_be(2);
+    }
+
+    test "set_shape pads every line and adds blank lines" {
+        lines := new list<list<segment> >();
+        one := new list<segment>(); one.add(seg("Hello")); lines.add(one);
+        expect(lines_text(segments.set_shape(lines, 10, 0, null, false))).should_be("[\"Hello\" + \"     \"]");
+        expect(lines_text(segments.set_shape(lines, 10, 2, null, false))).should_be("[\"Hello\" + \"     \"] / [\"          \"]");
+    }
+
+    test "simplify joins neighbours with the same style" {
+        expect(line_text(segments.simplify(three(seg("Hello"), seg(" "), seg("World!"))))).should_be("\"Hello World!\"");
+        red := style.of().color("red");
+        blue := style.of().color("blue");
+        expect(line_text(segments.simplify(three(seg("Hello", red), seg(" ", red), seg("World!", blue))))).should_be("\"Hello \"{red} + \"World!\"{blue}");
+        expect(segments.simplify(new list<segment>()).size()).should_be(0);
+    }
+
+    test "strip_styles takes every style off" {
+        one := new list<segment>(); one.add(seg("foo", bold()));
+        expect(line_text(segments.strip_styles(one))).should_be("\"foo\"");
+    }
+
+    test "divide cuts segments at cell positions" {
+        items := two(seg("Hello", bold()), seg(" World!", italic()));
+        expect(segments.divide(items, new list<_int64>()).size()).should_be(0);
+        expect(lines_text(segments.divide(new list<segment>(), cuts(1)))).should_be("[]");
+        expect(lines_text(segments.divide(items, cuts(1)))).should_be("[\"H\"{bold}]");
+        expect(lines_text(segments.divide(items, cuts(1, 2)))).should_be("[\"H\"{bold}] / [\"e\"{bold}]");
+        expect(lines_text(segments.divide(items, cuts(1, 2, 12)))).should_be("[\"H\"{bold}] / [\"e\"{bold}] / [\"llo\"{bold} + \" World!\"{italic}]");
+        expect(lines_text(segments.divide(items, cuts(4, 20)))).should_be("[\"Hell\"{bold}] / [\"o\"{bold} + \" World!\"{italic}]");
+    }
+
+    test "divide inside wide characters leaves spaces" {
+        p := poo();
+        items := two(seg("Hello", bold()), seg(p + p + p, italic()));
+        expect(lines_text(segments.divide(items, cuts(7)))).should_be("[\"Hello\"{bold} + \"" + p + "\"{italic}]");
+        expect(lines_text(segments.divide(items, cuts(8)))).should_be("[\"Hello\"{bold} + \"" + p + " \"{italic}]");
+        expect(lines_text(segments.divide(items, cuts(9)))).should_be("[\"Hello\"{bold} + \"" + p + p + "\"{italic}]");
+        expect(lines_text(segments.divide(items, cuts(8, 11)))).should_be("[\"Hello\"{bold} + \"" + p + " \"{italic}] / [\" " + p + "\"{italic}]");
+        expect(lines_text(segments.divide(items, cuts(9, 11)))).should_be("[\"Hello\"{bold} + \"" + p + p + "\"{italic}] / [\"" + p + "\"{italic}]");
+    }
+
+    test "divide at the edges of segments" {
+        items := three(seg("foo"), seg("bar"), seg("baz"));
+        expect(lines_text(segments.divide(items, cuts(1, 3, 9)))).should_be("[\"f\"] / [\"oo\"] / [\"bar\" + \"baz\"]");
+        edge := three(seg("╭─"), seg("────── Placeholder ───────"), seg("─╮"));
+        expect(lines_text(segments.divide(edge, cuts(30, 60)))).should_be("[\"╭─\" + \"────── Placeholder ───────\" + \"─╮\"] / []");
+    }
+
+    test "split_cells cuts one segment at a cell, spaces inside a wide character" {
+        failures := new list<string>();
+        foreach(row in cut_rows()) {
+            parts := seg(row.text).split_cells(row.at);
+            if(parts[0].text != row.left || parts[1].text != row.right) {
+                note_failure(failures, row.name, row.left + "|" + row.right, parts[0].text + "|" + parts[1].text);
+            }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "split_cells gives the asked width on every position of mixed, double and single width texts" {
+        texts := new string[] {
+            "早乙女リリエル (CV: 徳井青）", "メイド・イン・きゅんクチュアリ☆    ",
+            "TVアニメ「メルクストーリア -無気力少年と瓶の中の少女-」 主題歌CD", "南無阿弥JKうらめしや?！     ",
+            "メルク (CV: 水瀬いのり)     ", " メルク (CV: 水瀬いのり)     ", "  メルク (CV: 水瀬いのり)     ", "  メルク (CV: 水瀬いのり)      ",
+            times("早", 20), times("A", 20)
+        };
+        failures := new list<string>();
+        for(t : _int64 = 0; t < sizeof(texts); t++) {
+            whole := seg(texts[t]);
+            total : _int64 = whole.cell_length();
+            for(position : _int64 = 0; position <= total; position++) {
+                parts := whole.split_cells(position);
+                if(cells.cell_len(parts[0].text) != position || cells.cell_len(parts[1].text) != total - position) {
+                    failures.add("text " + io_strings.int_to_string(t) + " at " + io_strings.int_to_string(position));
+                }
+            }
+        }
+        expect(io_strings.join(failures, ", ")).should_be("");
+    }
+
+    test "aligning lines to the top, middle and bottom of a height" {
+        lines := new list<list<segment> >();
+        one := new list<segment>(); one.add(seg("X")); lines.add(one);
+        plain := style.of();
+        expect(lines_text(segments.align_top(lines, 3, 1, plain, false))).should_be("[\"X\"]");
+        expect(lines_text(segments.align_top(lines, 3, 3, plain, false))).should_be("[\"X\"] / [\"   \"] / [\"   \"]");
+        expect(lines_text(segments.align_middle(lines, 3, 3, plain, false))).should_be("[\"   \"] / [\"X\"] / [\"   \"]");
+        expect(lines_text(segments.align_bottom(lines, 3, 3, plain, false))).should_be("[\"   \"] / [\"   \"] / [\"X\"]");
+    }
+}

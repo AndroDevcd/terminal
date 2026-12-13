@@ -1,0 +1,76 @@
+mod terminal_tests_tree;
+
+import ( std.testing, std.io, terminal, terminal_tests_support, terminal_tests_expected )
+
+/**
+ * terminal.tree: one node, one and two branches, ASCII guides, styled nodes and guide lines in colour, a hidden
+ * root, measuring - rich's tests/test_tree.py.
+ */
+
+/** rich's styled tree: bar italic, baz on blue with bold red guides, 1 and 2 under baz, egg */
+def styled_tree(hide_root: bool) : tree {
+    t := terminal.tree("foo").hide_root(hide_root);
+    t.add("bar").style("italic");
+    baz := t.add("baz").guide_style("bold red").style("on blue");
+    baz.add("1");
+    baz.add("2");
+    t.add("egg");
+    return t;
+}
+
+tests "terminal.tree" {
+    test "a single node" {
+        colors_off();
+        expect(renderer.to_string(terminal.tree("foo"), 20, "")).should_be("foo\n");
+    }
+
+    test "one branch and two branches" {
+        colors_off();
+        one := terminal.tree("foo");
+        one.add("bar");
+        expect(renderer.to_string(one, 20, "")).should_be("foo\n└── bar\n");
+        two := terminal.tree("foo");
+        two.add("bar");
+        two.add("baz");
+        expect(renderer.to_string(two, 20, "")).should_be("foo\n├── bar\n└── baz\n");
+    }
+
+    test "ASCII guides when only ASCII can be shown" {
+        colors_off();
+        two := terminal.tree("foo");
+        two.add("bar");
+        two.add("baz");
+        options := render_options.of(20);
+        options.ascii_only = true;
+        lines := segments.split_and_crop_lines(renderer.render(two, options), 20, null, false, true);
+        buf := new char_buffer(64);
+        foreach(line in lines) { buf.append(segments.to_string(line)); }
+        expect(buf.build()).should_be("foo\n+-- bar\n`-- baz\n");
+    }
+
+    test "styled nodes and guide lines in colour: bold guides are heavy lines" {
+        colors_on();
+        expect(renderer.to_string(styled_tree(false), 20, "")).should_be(expected.tree_styled());
+    }
+
+    test "a hidden root shows the children at the left edge" {
+        colors_on();
+        expect(renderer.to_string(styled_tree(true), 20, "")).should_be(expected.tree_hide_root());
+    }
+
+    test "measuring: the widest label with its indentation" {
+        t := terminal.tree("foo");
+        t.add("bar");
+        t.add("mushroom risotto");
+        expect(renderer.measure(t, render_options.of(80)).to_text()).should_be("(12, 20)");
+    }
+
+    test "the block words build the same tree" {
+        colors_off();
+        t := terminal.tree("src") {
+            branch("index") { leaf("index_host.sharp"); leaf("index_store.sharp") };
+            leaf("cli.sharp")
+        };
+        expect(t.render(40)).should_be("src\n├── index\n│   ├── index_host.sharp\n│   └── index_store.sharp\n└── cli.sharp\n");
+    }
+}

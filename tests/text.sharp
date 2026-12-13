@@ -1,0 +1,345 @@
+mod terminal_tests_text;
+
+import ( std.testing, std.io, terminal, terminal_tests_support )
+
+/**
+ * terminal.text: styled text - spans, padding, cropping, splitting, dividing, wrapping, justifying, tabs, rendering
+ * - rich's tests/test_text.py (the parts about rendering; markup, highlighting and meta are left out) as named rows.
+ */
+
+/** the spans as "(start,end,words) ..." */
+def spans_text(t: text) : string {
+    parts := new list<string>();
+    foreach(span in t.spans) { parts.add(span.to_text()); }
+    return io_strings.join(parts, " ");
+}
+
+/** the lines' plain texts joined with "|" */
+def plain_lines(lines: list<text>) : string {
+    parts := new list<string>();
+    foreach(line in lines) { parts.add(line.plain()); }
+    return io_strings.join(parts, "|");
+}
+
+def bold() : style { return style.of().bold(); }
+def red() : style { return style.of().color("red"); }
+
+/** one row of wrap: the text, the width, the expected lines joined with "|" */
+class wrap_row {
+    name : string; words : string; width : _int64; justify : string; overflow : string; wanted : string;
+    wrap_row(name: string, words: string, width: _int64, justify: string, overflow: string, wanted: string) {
+        self->name = name; self->words = words; self->width = width; self->justify = justify; self->overflow = overflow; self->wanted = wanted;
+    }
+}
+
+def wrap_rows() : list<wrap_row> {
+    fm := mechanic();
+    rows := new list<wrap_row>();
+    rows.add(new wrap_row("three words at 3", "foo bar baz", 3, "", "", "foo|bar|baz"));
+    rows.add(new wrap_row("three words at 4, left", "foo bar baz", 4, "left", "", "foo |bar |baz "));
+    rows.add(new wrap_row("a word longer than the width", "1234 12345678", 7, "", "", "1234 |1234567|8"));
+    rows.add(new wrap_row("cjk at 4", "わさび", 4, "", "", "わさ|び"));
+    rows.add(new wrap_row("cjk at 3, inside a character", "わさび", 3, "", "", "わ|さ|び"));
+    rows.add(new wrap_row("cjk mixed at 8", "123ありがとうございました", 8, "", "", "123あり|がとうご|ざいまし|た"));
+    rows.add(new wrap_row("a long word, left", "abracadabra", 4, "left", "", "abra|cada|bra "));
+    rows.add(new wrap_row("long multi-codepoint, left", times(fm, 5), 4, "left", "", fm + fm + "|" + fm + fm + "|" + fm + "  "));
+    rows.add(new wrap_row("ellipsis overflow", "Some more words", 4, "", "ellipsis", "Some|more|wor…"));
+    rows.add(new wrap_row("ellipsis overflow, one long word", times("bigword", 10), 4, "", "ellipsis", "big…"));
+    rows.add(new wrap_row("long words", "XX 12345678912", 4, "", "", "XX |1234|5678|912"));
+    rows.add(new wrap_row("long words 2", "Hello, World...123", 10, "", "", "Hello, |World...12|3"));
+    rows.add(new wrap_row("long word followed by other words", "123 12345678 123 123", 6, "", "", "123 |123456|78 123|123"));
+    rows.add(new wrap_row("long word after a full-width word", "123456 12345678 123 123", 6, "", "", "123456|123456|78 123|123"));
+    rows.add(new wrap_row("consecutive spaces", "123456    12345678 123 123", 6, "", "", "123456|123456|78 123|123"));
+    rows.add(new wrap_row("multi-codepoint words", times(fm, 6) + " " + times(fm, 4), 12, "", "", times(fm, 6) + "|" + times(fm, 4)));
+    rows.add(new wrap_row("long words, left", "X 123456789", 4, "left", "", "X   |1234|5678|9   "));
+    rows.add(new wrap_row("leading and trailing white space", "   123  456 789   ", 4, "", "", "   1|23  |456 |789 "));
+    rows.add(new wrap_row("tabs, left", "foo\tbar", 4, "left", "", "foo |bar "));
+    return rows;
+}
+
+/** one row of expand_tabs: the text (with [bold] marking a span start as rich's markup does), the tab size, the plain and the spans */
+class tab_row {
+    name : string; words : text; size : _int64; plain : string; spans : string;
+    tab_row(name: string, words: text, size: _int64, plain: string, spans: string) {
+        self->name = name; self->words = words; self->size = size; self->plain = plain; self->spans = spans;
+    }
+}
+
+def tab_rows() : list<tab_row> {
+    p := poo();
+    rows := new list<tab_row>();
+    rows.add(new tab_row("empty", text.of(""), 4, "", ""));
+    rows.add(new tab_row("a tab", text.of("\t"), 4, "    ", ""));
+    rows.add(new tab_row("tab then word", text.of("\tbar"), 4, "    bar", ""));
+    rows.add(new tab_row("word tab word", text.of("foo\tbar"), 4, "foo bar", ""));
+    rows.add(new tab_row("lines without tabs", text.of("foo\nbar\nbaz"), 4, "foo\nbar\nbaz", ""));
+    rows.add(new tab_row("bold word tab word", text.of("foo\tbar").stylize(bold()), 4, "foo bar", "(0, 4, bold) (4, 7, bold)"));
+    rows.add(new tab_row("bold tab word", text.of("\tbar").stylize(bold()), 4, "    bar", "(0, 4, bold) (4, 7, bold)"));
+    rows.add(new tab_row("tab then bold word", text.of("\tbar").stylize(bold(), 1, 4), 4, "    bar", "(4, 7, bold)"));
+    rows.add(new tab_row("two styled lines", text.of("foo\tbar\negg\tbaz").stylize(red(), 0, 15).stylize(style.of().color("green"), 8, 15), 8, "foo     bar\negg     baz", "(0, 8, red) (8, 12, red) (12, 20, red) (12, 20, green) (20, 23, red) (20, 23, green)"));
+    rows.add(new tab_row("bold X tab Y", text.of("X\tY").stylize(bold()), 8, "X       Y", "(0, 8, bold) (8, 9, bold)"));
+    rows.add(new tab_row("bold poo tab poo", text.of(p + "\t" + p).stylize(bold()), 8, p + "      " + p, "(0, 7, bold) (7, 8, bold)"));
+    rows.add(new tab_row("bold four poo tab poo", text.of(times(p, 4) + "\t" + p).stylize(bold()), 8, times(p, 4) + "        " + p, "(0, 12, bold) (12, 13, bold)"));
+    return rows;
+}
+
+tests "terminal.text" {
+    test "length, cell length, plain and emptiness" {
+        expect(text.of("foo").length()).should_be(3);
+        expect(text.of("foo").cell_len()).should_be(3);
+        expect(text.of("😀").cell_len()).should_be(2);
+        expect(text.of("foo").is_real());
+        expect(!text.of("").is_real());
+        expect(text.of("foo").plain()).should_be("foo");
+        t := text.of("foo").append("bar").append("baz");
+        expect(t.plain()).should_be("foobarbaz");
+    }
+
+    test "setting the plain text keeps the spans that still fit" {
+        t := text.of("foo").set_plain("bar");
+        expect(t.plain()).should_be("bar");
+        t2 := new text().append("Hello, World", bold()).set_plain("Hello");
+        expect(t2.plain()).should_be("Hello");
+        expect(spans_text(t2)).should_be("(0, 5, bold)");
+    }
+
+    test "adding texts" {
+        expect((text.of("foo") + text.of("bar")).plain()).should_be("foobar");
+        expect((text.of("foo") + " bar").plain()).should_be("foo bar");
+        expect(text.of("foo").same(text.of("foo")));
+        expect(!text.of("foo").same(text.of("bar")));
+    }
+
+    test "a copy is equal and separate" {
+        t := new text().append("Hello", bold()).append(" ").append("World", style.of().italic());
+        c := t.copy();
+        expect(t.same(c));
+        c.append("!");
+        expect(!t.same(c));
+    }
+
+    test "rstrip and rstrip_end" {
+        expect(text.of("Hello, World!    ").rstrip().plain()).should_be("Hello, World!");
+        expect(text.of("Hello, World!    ").rstrip_end(14).plain()).should_be("Hello, World! ");
+    }
+
+    test "stylize adds spans, also from the end, and ignores ranges outside the text" {
+        t := text.of("Hello, World!").stylize(bold(), 7, 11);
+        expect(spans_text(t)).should_be("(7, 11, bold)");
+        t.stylize(bold(), 20, 25);
+        expect(spans_text(t)).should_be("(7, 11, bold)");
+        before := text.of("Hello, World!").stylize(bold(), 0, 5).stylize_before(style.of().italic(), 2, 7);
+        expect(spans_text(before)).should_be("(2, 7, italic) (0, 5, bold)");
+        negative := text.of("Hello, World!").stylize(bold(), -6, -1);
+        expect(spans_text(negative)).should_be("(7, 12, bold)");
+    }
+
+    test "set_length pads or cuts" {
+        expect(text.of("Hello").set_length(5).plain()).should_be("Hello");
+        expect(text.of("Hello").set_length(10).plain()).should_be("Hello     ");
+        t := text.of("Hello World").stylize(bold(), 0, 5).stylize(style.of().italic(), 7, 9).set_length(3);
+        expect(t.plain()).should_be("Hel");
+        expect(spans_text(t)).should_be("(0, 3, bold)");
+    }
+
+    test "measuring: the longest word and the longest line" {
+        options := render_options.of(80);
+        expect(text.of("Hello World!\nfoobarbaz").measure(options).to_text()).should_be("(9, 12)");
+        expect(text.of("    ").measure(options).to_text()).should_be("(4, 4)");
+        expect(text.of(" \n  \n   ").measure(options).to_text()).should_be("(3, 3)");
+    }
+
+    test "join puts the text between the lines and keeps their styles" {
+        lines := new list<text>();
+        lines.add(text.of("foo", red()));
+        lines.add(text.of("baz", style.of().color("blue")));
+        t := text.of("bar").join(lines);
+        expect(t.plain()).should_be("foobarbaz");
+        expect(spans_text(t)).should_be("(0, 3, red) (6, 9, blue)");
+    }
+
+    test "padding left, right and both sides" {
+        expect(text.of("foo").pad_left(3, "X").plain()).should_be("XXXfoo");
+        expect(text.of("foo").pad_right(3, "X").plain()).should_be("fooXXX");
+        expect(text.of("foo").pad(2).plain()).should_be("  foo  ");
+    }
+
+    test "append with a style, and appending a text" {
+        t := text.of("foo").append("bar");
+        expect(t.plain()).should_be("foobar");
+        t.append_text(text.of("baz", bold()));
+        expect(t.plain()).should_be("foobarbaz");
+        expect(spans_text(t)).should_be("(6, 9, bold)");
+        t2 := text.of("foo").append_text(text.of("bar", bold()));
+        expect(spans_text(t2)).should_be("(3, 6, bold)");
+        a := text.of("one", style.of().color("blue"));
+        a.append_text(a);
+        expect(a.plain()).should_be("oneone");
+    }
+
+    test "split keeps the styles of each line" {
+        t := new text().append("foo", red()).append("\n").append("bar", style.of().color("green")).append("\n");
+        parts := t.split();
+        expect(parts.size()).should_be(2);
+        expect(parts.at(0).plain() + "/" + spans_text(parts.at(0))).should_be("foo/(0, 3, red)");
+        expect(parts.at(1).plain() + "/" + spans_text(parts.at(1))).should_be("bar/(0, 3, green)");
+        expect(text.of("foo").split().size()).should_be(1);
+        two := text.of("Hello\nWorld").stylize(red()).stylize(bold(), 6, 11).split();
+        expect(spans_text(two.at(0))).should_be("(0, 5, red)");
+        expect(spans_text(two.at(1))).should_be("(0, 5, red) (0, 5, bold)");
+    }
+
+    test "divide shares the spans out over the pieces" {
+        none := text.of("foo").divide(new list<_int64>());
+        expect(none.size()).should_be(1);
+        expect(none.at(0).plain()).should_be("foo");
+        t := new text().append("foo", bold());
+        offsets := new list<_int64>(); offsets.add(1); offsets.add(2);
+        pieces := t.divide(offsets);
+        expect(plain_lines(pieces)).should_be("f|o|o");
+        expect(spans_text(pieces.at(0)) + " / " + spans_text(pieces.at(1)) + " / " + spans_text(pieces.at(2))).should_be("(0, 1, bold) / (0, 1, bold) / (0, 1, bold)");
+        t2 := new text().append("foo", red()).append("bar", style.of().color("green")).append("baz", style.of().color("blue"));
+        at8 := new list<_int64>(); at8.add(8);
+        pieces = t2.divide(at8);
+        expect(plain_lines(pieces)).should_be("foobarba|z");
+        expect(spans_text(pieces.at(0))).should_be("(0, 3, red) (3, 6, green) (6, 8, blue)");
+        expect(spans_text(pieces.at(1))).should_be("(0, 1, blue)");
+        at1 := new list<_int64>(); at1.add(1);
+        pieces = t2.divide(at1);
+        expect(plain_lines(pieces)).should_be("f|oobarbaz");
+        expect(spans_text(pieces.at(0))).should_be("(0, 1, red)");
+        expect(spans_text(pieces.at(1))).should_be("(0, 2, red) (2, 5, green) (5, 8, blue)");
+    }
+
+    test "right_crop takes characters off the end" {
+        t := new text().append("foobar", red()).right_crop(3);
+        expect(t.plain()).should_be("foo");
+        expect(spans_text(t)).should_be("(0, 3, red)");
+    }
+
+    test "wrapping to a width" {
+        failures := new list<string>();
+        foreach(row in wrap_rows()) {
+            t := text.of(row.words);
+            if(row.justify.size() > 0) { t.justified(row.justify); }
+            got := plain_lines(t.wrap(row.width, "", row.overflow, 8, false));
+            if(got != row.wanted) { note_failure(failures, row.name, row.wanted, got); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "fit cuts or pads every line to a width" {
+        lines := text.of("Hello\nWorld").fit(3);
+        expect(plain_lines(lines)).should_be("Hel|Wor");
+    }
+
+    test "rendering with styles writes the codes, wrapped at the width" {
+        colors_on();
+        t := text.of("Where there is a Will, there is a Way.").stylize(style.of().underline()).stylize(bold(), 0, 5).stylize(style.of().italic(), 17, 21);
+        expect(rendered(t, 15)).should_be(esc("\v[1;4mWhere\v[0m\v[4m there is \v[0m\n\v[4ma \v[0m\v[3;4mWill\v[0m\v[4m, there \v[0m\n\v[4mis a Way.\v[0m\n"));
+        expect(rendered(text.of("foo"), 80)).should_be("foo\n");
+    }
+
+    test "a text printed alone carries its codes; plain() has none" {
+        colors_on();
+        t := terminal.text("error").red().bold();
+        expect(t.to_string()!!).should_be(esc("\v[1;31merror\v[0m"));
+        expect(t.plain()).should_be("error");
+        line := terminal.text("error").red().bold() + " " + terminal.text("ok").green();
+        expect(line.to_string()!!).should_be(esc("\v[1;31merror\v[0m \v[32mok\v[0m"));
+        colors_off();
+        expect(t.to_string()!!).should_be("error");
+        colors_on();
+    }
+
+    test "no wrap, and no cropping with overflow ignore" {
+        t := text.of(times("Hello World!", 3));
+        options := render_options.of(20).with_no_wrap(true);
+        expect(segments.lines_to_string(segments.split_and_crop_lines(renderer.render(t, options), 20, null, false, false))).should_be("Hello World!Hello Wo\n");
+        ignored := renderer.render(t, options.with_overflow("ignore"));
+        expect(segments.plain_text(ignored)).should_be("Hello World!Hello World!Hello World!\n");
+    }
+
+    test "tabs become spaces up to the next tab stop" {
+        expect(text.of("\tHello\tWorld").tabs(8).expand_tabs().plain()).should_be("        Hello   World");
+        expect(text.of("\tHello\tWorld").tabs(4).expand_tabs().plain()).should_be("    Hello   World");
+        expect(text.of(".\t..\t...\t....\t").tabs(4).expand_tabs().plain()).should_be(".   ..  ... ....    ");
+        expect(text.of("No Tabs").expand_tabs().plain()).should_be("No Tabs");
+        failures := new list<string>();
+        foreach(row in tab_rows()) {
+            row.words.expand_tabs(row.size);
+            got := row.words.plain() + " / " + spans_text(row.words);
+            wanted := row.plain + " / " + row.spans;
+            if(got != wanted) { note_failure(failures, row.name, wanted, got); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "spanned puts the style on as a span, not as the base" {
+        t := text.spanned("foo", style.of().color("red").bold());
+        expect(t.whole == null, "no base style");
+        expect(t.plain()).should_be("foo");
+        expect(spans_text(t)).should_be("(0, 3, bold red)");
+    }
+
+    test "control codes are stripped" {
+        t := text.of("foo\rbar");
+        expect(t.plain()).should_be("foobar");
+        t.append("\b");
+        expect(t.plain()).should_be("foobar");
+    }
+
+    test "the style at an offset is the base with the spans over it" {
+        t := text.of("Hello World").stylize(bold(), 6, 11);
+        expect(t.style_at(0).is_null());
+        expect(t.style_at(6).same(bold()));
+    }
+
+    test "truncate with an ellipsis" {
+        failures := new list<string>();
+        counts := new _int64[] { 10, 5, 4, 3, 2, 1 };
+        wanted := new string[] { "Hello", "Hello", "Hel…", "He…", "H…", "…" };
+        for(i : _int64 = 0; i < sizeof(counts); i++) {
+            got := text.of("Hello").truncate(counts[i], "ellipsis", false).plain();
+            if(got != wanted[i]) { note_failure(failures, "Hello at " + io_strings.int_to_string(counts[i]), wanted[i], got); }
+        }
+        pads := new _int64[] { 5, 10, 3 };
+        padded := new string[] { "Hello", "Hello     ", "He…" };
+        for(i : _int64 = 0; i < sizeof(pads); i++) {
+            got := text.of("Hello").truncate(pads[i], "ellipsis", true).plain();
+            if(got != padded[i]) { note_failure(failures, "Hello padded at " + io_strings.int_to_string(pads[i]), padded[i], got); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "align to a width" {
+        expect(text.of("foo").align("left", 10).plain()).should_be("foo       ");
+        expect(text.of("foo").align("right", 10).plain()).should_be("       foo");
+        expect(text.of("foo").align("center", 10).plain()).should_be("   foo    ");
+    }
+
+    test "extend_style grows the spans that reach the end" {
+        t := new text().append("foo", red()).append(" ").append("bar", bold());
+        t.extend_style(0);
+        expect(t.plain() + " / " + spans_text(t)).should_be("foo bar / (0, 3, red) (4, 7, bold)");
+        t.extend_style(-1);
+        expect(t.plain() + " / " + spans_text(t)).should_be("foo bar / (0, 3, red) (4, 7, bold)");
+        t.extend_style(2);
+        expect(t.plain() + " / " + spans_text(t)).should_be("foo bar   / (0, 3, red) (4, 9, bold)");
+    }
+
+    test "a line end inside appended text wraps as a line" {
+        t := new text().append("long text that will be wrapped with a control code \r\n", red());
+        colors_off();
+        expect(rendered(t, 40)).should_be("long text that will be wrapped with a \ncontrol code \n\n");
+        colors_on();
+    }
+
+    test "a text printed with sep and end" {
+        colors_off();
+        expect(rendered(text.of("."), 80)).should_be(".\n");
+        expect(rendered(text.of("Hello World !"), 80)).should_be("Hello World !\n");
+        expect(rendered(text.of("HelloWorld!").ends_with("X"), 80)).should_be("HelloWorld!X");
+        colors_on();
+    }
+}

@@ -1,0 +1,73 @@
+mod terminal_tests_panel;
+
+import ( std.testing, std.io, terminal, terminal_tests_support, terminal_tests_expected )
+
+/**
+ * terminal.panel: the seven panels of rich's tests/test_panel.py, its measurements, a panel with a fixed height,
+ * and the styled title, border and background with colours on.
+ */
+
+/** the segments of a line as "text|text|..." */
+def line_text(line: list<segment>) : string {
+    parts := new list<string>();
+    foreach(s in line) { parts.add(s.text); }
+    return io_strings.join(parts, "|");
+}
+
+tests "terminal.panel" {
+    test "the seven panels of rich's test_render_panel at a width of 50" {
+        colors_off();
+        failures := new list<string>();
+        names := new string[] { "plain", "not expanded", "fit", "width 8 wraps", "a panel in a panel", "with a title", "with a subtitle" };
+        panels := new panel[] {
+            terminal.panel("Hello, World").padding(0),
+            terminal.panel("Hello, World").expand(false).padding(0),
+            terminal.panel("Hello, World").fit().padding(0),
+            terminal.panel("Hello, World").width(8).padding(0),
+            terminal.panel(terminal.panel("Hello, World").padding(0)).padding(0),
+            terminal.panel("Hello, World").title("FOO").padding(0),
+            terminal.panel("Hello, World").subtitle("FOO").padding(0)
+        };
+        wanted := new string[] { expected.panel_0(), expected.panel_1(), expected.panel_2(), expected.panel_3(), expected.panel_4(), expected.panel_5(), expected.panel_6() };
+        for(i : _int64 = 0; i < sizeof(panels); i++) {
+            got := renderer.to_string(panels[i], 50, "");
+            if(got != wanted[i]) { note_failure(failures, names[i], wanted[i], got); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "measuring: a panel that is not expanded is as wide as its content, a fixed width is itself" {
+        options := render_options.of(50);
+        expect(terminal.panel("Hello, World").expand(false).measure(options).to_text()).should_be("(16, 16)");
+        expect(terminal.panel("Hello World").width(20).measure(options).to_text()).should_be("(20, 20)");
+    }
+
+    test "a fixed height pads the inside with blank lines" {
+        colors_off();
+        options := render_options.of(63).update_dimensions(80, 4);
+        lines := renderer.render_lines(terminal.panel("foo").title("Hello"), options, null, true, false);
+        expect(lines.size()).should_be(4);
+        expect(line_text(lines.at(0))).should_be("╭─|────────────────────────────────── Hello ───────────────────────────────────|─╮");
+        expect(line_text(lines.at(1))).should_be("│| |foo|                                                                         | |│");
+        expect(line_text(lines.at(2))).should_be("│| |                                                                            | |│");
+        expect(line_text(lines.at(3))).should_be("╰──────────────────────────────────────────────────────────────────────────────╯");
+    }
+
+    test "a styled title and subtitle keep their colours in the edges" {
+        colors_on();
+        p := terminal.panel("Hello, World").title(text.of("title", style.of().color("red"))).subtitle(text.of("subtitle", style.of().color("magenta").bold()));
+        expect(renderer.to_string(p, 50, "")).should_be(expected.panel_title_text());
+    }
+
+    test "a coloured border colours the lines but not the text" {
+        colors_on();
+        p := terminal.panel("Hello, World").border_style("blue").title(text.of("title", style.of().color("red"))).subtitle(text.of("subtitle", style.of().color("magenta").bold()));
+        expect(renderer.to_string(p, 50, "")).should_be(expected.panel_border_color());
+    }
+
+    test "a panel background colours everything, the padding too" {
+        colors_on();
+        p := terminal.panel("Hello, World").style("on blue").title(text.of("title", style.of().color("red"))).subtitle(text.of("subtitle", style.of().color("magenta").bold()));
+        expect(renderer.to_string(p, 50, "")).should_be(expected.panel_background());
+    }
+}

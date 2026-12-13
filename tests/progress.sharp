@@ -1,0 +1,367 @@
+mod terminal_tests_progress;
+
+import ( std.testing, std.io, terminal, terminal_tests_support, terminal_tests_expected )
+
+/**
+ * terminal.progress: the columns one by one, tasks and what follows from their numbers, the rendering of a display
+ * with its cursor movements, tracking a list, the pulsing bar, max_refresh, a disabled display - rich's
+ * tests/test_progress.py as named rows. The clock is the test's own: rich's MockClock, 0, 1, 2, ... per call.
+ */
+
+/** a clock that gives 0, 1, 2, ... on each call (rich's MockClock with auto=True), or stands still */
+class ticking_clock {
+    time : decimal = 0;
+    auto : bool = true;
+
+    ticking_clock(auto: bool) {
+        self->auto = auto;
+    }
+
+    def now() : decimal {
+        value : decimal = time;
+        if(auto) { time += 1; }
+        return value;
+    }
+
+    def tick(by: decimal) {
+        time += by;
+    }
+}
+
+/** a task at time 1 with 100 steps and 20 done, as rich's tests make it */
+def task_at_one() : progress_task {
+    return new progress_task(1, "test", 100, true, 20, { -> (decimal) return 1.0; });
+}
+
+/** a list of this one column */
+def one_column(column: progress_column) : list<progress_column> {
+    made := new list<progress_column>();
+    made.add(column);
+    return made;
+}
+
+/** the plain text of a column's cell for a task, without the line end */
+def cell_text(column: progress_column, task: progress_task) : string {
+    whole := segments.plain_text(renderer.render(column.render(task), render_options.of(80)));
+    if(io_strings.ends_with(whole, "\n")) { return io_strings.slice(whole, 0, whole.size() - 1); }
+    return whole;
+}
+
+/** what the column renders, with colours */
+def cell_ansi(column: progress_column, task: progress_task) : string {
+    return segments.to_string(renderer.render(column.render(task), render_options.of(80)));
+}
+
+/** rich's make_progress(): four tasks, one hidden, one removed, one finished, auto refresh off, output captured */
+def make_progress(sink: string_builder) : progress {
+    clock := new ticking_clock(true);
+    p := new progress().auto_refresh(false).clock({ -> (decimal) return clock.now(); }).output({ s -> sink.append(s); });
+    p.add_task("foo");
+    task2 := p.add_task("bar", 30);
+    p.advance(task2, 16);
+    p.add_task("baz", 100, true, true, 0, false);
+    task4 := p.add_task("egg");
+    p.remove_task(task4.id);
+    task4 = p.add_task("foo2", 100, true, false, 50, true);
+    p.stop_task(task4);
+    p.start_task(task4);
+    p.set_total(task4, 200);
+    p.advance(task4, 50);
+    p.update(task4, 200);
+    p.show(task4, true);
+    p.refresh();
+    p.stop_task(task4);
+    return p;
+}
+
+tests "terminal.progress" {
+    test "the bar column makes a bar of the task's numbers" {
+        column := new bar_progress_column(100);
+        expect(column.bar_width).should_be(100);
+        bar := column.render(task_at_one()) as progress_bar;
+        expect(bar.completed).should_be(20);
+        expect(bar.total).should_be(100);
+    }
+
+    test "the text column fills in the task's words" {
+        expect(cell_text(progress_columns.words("{task.description} {task.completed}/{task.total}"), task_at_one())).should_be("test 20/100");
+    }
+
+    test "the time elapsed is -:--:-- before the task starts" {
+        expect(cell_text(progress_columns.elapsed(), task_at_one())).should_be("-:--:--");
+    }
+
+    test "the time remaining: unknown, then a minute" {
+        task := task_at_one();
+        expect(cell_text(progress_columns.remaining(), task)).should_be("-:--:--");
+        task.start_time = 0;
+        task.sample_times.add(0); task.sample_steps.add(0);
+        task.sample_times.add(1); task.sample_steps.add(1);
+        task.completed = 40;
+        expect(cell_text(progress_columns.remaining(), task)).should_be("0:01:00");
+    }
+
+    test "the compact time remaining" {
+        failures := new list<string>();
+        remaining := new decimal[] { -1, 0, 59, 71, 4210 };
+        wanted := new string[] { "--:--", "00:00", "00:59", "01:11", "1:10:10" };
+        for(i : _int64 = 0; i < sizeof(remaining); i++) {
+            task := new progress_task(1, "test", 100, true, 0, { -> (decimal) return 0.0; });
+            if(remaining[i] >= 0) {
+                task.start_time = 0;
+                task.sample_times.add(0); task.sample_steps.add(0);
+                task.sample_times.add(1); task.sample_steps.add(1);
+                task.completed = 100 - remaining[i];
+                if(remaining[i] == 0) { task.finished_time = 5; }
+            }
+            got := cell_text(progress_columns.remaining(true, false), task);
+            if(got != wanted[i]) { note_failure(failures, io_strings.number_to_string(remaining[i]) + " seconds", wanted[i], got); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "the time remaining shows the elapsed time once finished, when asked" {
+        task := new progress_task(1, "test", 100, true, 100, { -> (decimal) return 0.0; });
+        task.finished_time = 71;
+        expect(cell_text(progress_columns.remaining(false, true), task)).should_be("0:01:11");
+    }
+
+    test "the spinner column turns with the clock and follows a speed change" {
+        clock := new ticking_clock(false);
+        clock.time = 1;
+        task := new progress_task(1, "test", 100, true, 20, { -> (decimal) return clock.now(); });
+        column := new spinner_progress_column("dots2");
+        expect(cell_text(column, task)).should_be("⣾");
+        clock.tick(1);
+        column.speed(0.5);
+        expect(cell_text(column, task)).should_be("⡿");
+    }
+
+    test "the download column in decimal and binary units" {
+        half := new progress_task(1, "test", 1000, true, 500, { -> (decimal) return 1.0; });
+        expect(cell_text(progress_columns.download(), half)).should_be("0.5/1.0 kB");
+        binary := new progress_task(1, "test", 1024, true, 512, { -> (decimal) return 1.0; });
+        expect(cell_text(progress_columns.download(true), binary)).should_be("0.5/1.0 KiB");
+    }
+
+    test "the task ids of rich's progress, and that it is not finished" {
+        sink := new string_builder();
+        p := make_progress(sink);
+        ids := new list<string>();
+        foreach(id in p.task_ids()) { ids.add(io_strings.int_to_string(id)); }
+        expect(io_strings.join(ids, ",")).should_be("0,1,2,4");
+        expect(!p.finished());
+    }
+
+    test "a bar as wide as the terminal, drawn and redrawn" {
+        colors_on();
+        sink := new string_builder();
+        terminal.width(10);
+        p := new progress().auto_refresh(false).clock({ -> (decimal) return 1.0; }).output({ s -> sink.append(s); });
+        p.columns(one_column(progress_columns.bar(-1)));
+        p.add_task("foo");
+        p.start();
+        p.stop();
+        terminal.width(0);
+        expect(sink.build()).should_be(expected.progress_expand_bar());
+    }
+
+    test "a task without a total shows a pulsing bar" {
+        colors_on();
+        sink := new string_builder();
+        terminal.width(10);
+        p := new progress().auto_refresh(false).clock({ -> (decimal) return 1.0; }).output({ s -> sink.append(s); });
+        p.columns(one_column(progress_columns.bar(-1)));
+        p.add_open_task("foo");
+        p.start();
+        p.stop();
+        terminal.width(0);
+        expect(sink.build()).should_be(expected.progress_pulse());
+    }
+
+    test "the rendering of rich's progress: three visible tasks, drawn at start and at stop" {
+        colors_on();
+        sink := new string_builder();
+        terminal.width(80);
+        p := make_progress(sink);
+        p.start();
+        p.stop();
+        terminal.width(0);
+        expect(sink.build()).should_be(expected.progress_render());
+    }
+
+    test "tracking a list of three advances the bar on each item" {
+        colors_on();
+        sink := new string_builder();
+        terminal.width(60);
+        clock := new ticking_clock(true);
+        p := new progress().auto_refresh(false).clock({ -> (decimal) return clock.now(); }).output({ s -> sink.append(s); });
+        p.start();
+        task := p.add_task("test", 3);
+        for(i : _int64 = 0; i < 3; i++) { p.advance(task, 1); p.refresh(); }
+        p.stop();
+        terminal.width(0);
+        expect(sink.build()).should_be(expected.progress_progress_track());
+    }
+
+    test "every column at once, transient: the display is cleared at the end" {
+        colors_on();
+        sink := new string_builder();
+        terminal.width(80);
+        clock := new ticking_clock(true);
+        p := new progress().auto_refresh(false).transient().clock({ -> (decimal) return clock.now(); }).output({ s -> sink.append(s); });
+        items := new list<progress_column>();
+        items.add(progress_columns.plain("test"));
+        items.add(progress_columns.description());
+        items.add(progress_columns.bar(-1));
+        items.add(progress_columns.remaining());
+        items.add(progress_columns.elapsed());
+        items.add(progress_columns.file_size());
+        items.add(progress_columns.total_file_size());
+        items.add(progress_columns.download());
+        items.add(progress_columns.transfer_speed());
+        items.add(progress_columns.m_of_n());
+        items.add(progress_columns.m_of_n(" of "));
+        p.columns(items);
+        task1 := p.add_task("foo", 10);
+        task2 := p.add_task("bar", 7);
+        p.start();
+        for(n : _int64 = 0; n < 4; n++) {
+            p.advance(task1, 3);
+            p.advance(task2, 4);
+        }
+        p.log("foo");
+        // rich's console.log("hello") writes the time in dim cyan and fills the line; logging is not part of this port, the line is
+        p.log(esc("\v[2;36m[TIME]\v[0m\v[2;36m \v[0m") + "hello" + times(" ", 68));
+        p.log("world");
+        p.refresh();
+        p.stop();
+        terminal.width(0);
+        expect(sink.build()).should_be(expected.progress_columns());
+    }
+
+    test "the default columns are description, bar, percentage and time remaining" {
+        p := new progress();
+        expect(p.column_list.size()).should_be(4);
+        expect(cell_text(p.column_list.at(0), task_at_one())).should_be("test");
+        expect(cell_text(p.column_list.at(2), task_at_one())).should_be(" 20%");
+        expect(cell_text(p.column_list.at(3), task_at_one())).should_be("-:--:--");
+    }
+
+    test "a new task knows nothing yet" {
+        task := new progress_task(1, "foo", 100, true, 0, { -> (decimal) return 1.0; });
+        expect(task.elapsed() == null, "no elapsed time before the start");
+        expect(!task.finished());
+        expect(task.percentage()).should_be(0);
+        expect(task.speed() == null, "no speed without samples");
+        expect(task.time_remaining() == null, "no estimate without speed");
+    }
+
+    test "a started task counts its elapsed time until it is stopped" {
+        clock := new ticking_clock(false);
+        clock.time = 1;
+        task := new progress_task(1, "foo", 100, true, 0, { -> (decimal) return clock.now(); });
+        task.start_time = clock.now();
+        expect(task.started());
+        expect(task.elapsed()!!).should_be(0);
+        clock.tick(1);
+        expect(task.elapsed()!!).should_be(1);
+        clock.tick(1);
+        task.stop_time = clock.now();
+        clock.tick(1);
+        expect(task.elapsed()!!).should_be(2);
+    }
+
+    test "a task with a total of zero is at 0 percent" {
+        task := new progress_task(1, "foo", 0, true, 0, { -> (decimal) return 1.0; });
+        expect(task.percentage()).should_be(0);
+    }
+
+    test "a new progress is finished and has no tasks" {
+        p := new progress();
+        expect(p.finished());
+        expect(p.tasks.size()).should_be(0);
+        expect(p.task_ids().size()).should_be(0);
+    }
+
+    test "reset puts a task back at the start" {
+        p := new progress().auto_refresh(false);
+        task := p.add_task("foo");
+        p.advance(task, 1); p.advance(task, 1); p.advance(task, 1); p.advance(task, 7);
+        expect(task.completed).should_be(10);
+        p.set_total(task, 200);
+        p.reset(task, true, 20);
+        p.show(task, false);
+        p.describe(task, "bar");
+        expect(task.total).should_be(200);
+        expect(task.completed).should_be(20);
+        expect(!task.visible);
+        expect(task.description).should_be("bar");
+        expect(task.sample_times.size()).should_be(0);
+    }
+
+    test "a column with max_refresh keeps its value for that long while nothing is done" {
+        colors_off();
+        sink := new string_builder();
+        terminal.width(80);
+        clock := new ticking_clock(true);
+        column := new keeping_column(3);
+        p := new progress().auto_refresh(false).clock({ -> (decimal) return clock.now(); }).output({ s -> sink.append(s); });
+        p.columns(one_column(column as progress_column));
+        p.start();
+        task := p.add_task("start");
+        for(tick : _int64 = 0; tick < 6; tick++) {
+            p.describe(task, "tick " + io_strings.int_to_string(tick));
+            p.refresh();
+        }
+        p.stop();
+        terminal.width(0);
+        expect(sink.build()).should_be(esc("\v[?25l\r\v[2Kstart\r\v[2Kstart\r\v[2Ktick 1\r\v[2Ktick 1\r\v[2Ktick 3\r\v[2Ktick 3\r\v[2Ktick 5\r\v[2Ktick 5\n\v[?25h"));
+    }
+
+    test "a disabled progress writes nothing" {
+        colors_on();
+        sink := new string_builder();
+        p := new progress().disable(true).output({ s -> sink.append(s); });
+        task := p.add_task("test", 3);
+        p.start();
+        p.advance(task, 1);
+        p.stop();
+        expect(sink.build()).should_be("");
+    }
+
+    test "the speed as rich writes it" {
+        expect(percentage_progress_column.speed_text(null).plain()).should_be("");
+        expect(percentage_progress_column.speed_text(5).plain()).should_be("5.0 it/s");
+        expect(percentage_progress_column.speed_text(5000).plain()).should_be("5.0×10³ it/s");
+        expect(percentage_progress_column.speed_text(8888888).plain()).should_be("8.9×10⁶ it/s");
+    }
+
+    test "file sizes in words" {
+        expect(filesize.si(1)).should_be("1 byte");
+        expect(filesize.si(999)).should_be("999 bytes");
+        expect(filesize.si(30000)).should_be("30.0 kB");
+        expect(filesize.si(1500000)).should_be("1.5 MB");
+        expect(filesize.with_commas(1234567)).should_be("1,234,567");
+    }
+
+    test "the block words build a display with two tasks" {
+        p := terminal.progress { task("fetch", 10); task("build", 3) }.auto_refresh(false).disable(true);
+        expect(p.tasks.size()).should_be(2);
+        p.run { it -> it.advance("fetch", 10); it.advance("build", 3); };
+        expect(p.finished());
+    }
+}
+
+/** a text column that keeps its value for `keep` seconds (rich's TextColumn with max_refresh set) */
+class keeping_column : progress_column {
+    keep : decimal;
+
+    keeping_column(keep: decimal) {
+        self->keep = keep;
+    }
+
+    override def render(task: progress_task) : renderable { return new text(task.description); }
+    override def table_column() : table_column { return new table_column("").no_wrap(); }
+    override def max_refresh() : decimal { return keep; }
+}

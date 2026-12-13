@@ -1,0 +1,65 @@
+mod terminal_tests_box;
+
+import ( std.testing, std.io, terminal, terminal_tests_support )
+
+/**
+ * terminal.box: the box characters, the edges and rows they draw, and the substitutions for old consoles -
+ * rich's tests/test_box.py.
+ */
+
+tests "terminal.box" {
+    test "the eight lines of the ascii box" {
+        expect(box.ascii().to_text()).should_be("+--+\n| ||\n|-+|\n| ||\n|-+|\n|-+|\n| ||\n+--+\n");
+    }
+
+    test "the top edge" {
+        expect(box.heavy().get_top(new _int64[] { 1, 2 })).should_be("┏━┳━━┓");
+    }
+
+    test "the rows between head, body and foot" {
+        expect(box.double_line().get_row(new _int64[] { 3, 2, 1 }, "head", true)).should_be("╠═══╬══╬═╣");
+        expect(box.ascii().get_row(new _int64[] { 1, 2, 3 }, "row", true)).should_be("|-+--+---|");
+        expect(box.rounded().get_row(new _int64[] { 2, 1, 3 }, "foot", true)).should_be("├──┼─┼───┤");
+        expect_throws<illegal_argument_exception>() { box.rounded().get_row(new _int64[] { 1, 2, 3 }, "FOO", true); };
+    }
+
+    test "the bottom edge" {
+        expect(box.heavy().get_bottom(new _int64[] { 1, 2, 3 })).should_be("┗━┻━━┻━━━┛");
+    }
+
+    test "a box stays itself on a modern terminal" {
+        options := render_options.of(80);
+        failures := new list<string>();
+        names := new string[] { "rounded", "minimal_heavy_head", "simple_heavy", "heavy", "heavy_edge", "heavy_head" };
+        for(i : _int64 = 0; i < sizeof(names); i++) {
+            b := box.named(names[i]);
+            if(!b.substitute(options, true).same(b)) { failures.add(names[i]); }
+        }
+        expect(io_strings.join(failures, ", ")).should_be("");
+    }
+
+    test "the old Windows console gets plainer boxes" {
+        options := render_options.of(80);
+        options.legacy_windows = true;
+        failures := new list<string>();
+        names := new string[] { "rounded", "minimal_heavy_head", "simple_heavy", "heavy", "heavy_edge", "heavy_head" };
+        wanted := new string[] { "square", "minimal", "simple", "square", "square", "square" };
+        for(i : _int64 = 0; i < sizeof(names); i++) {
+            got := box.named(names[i]).substitute(options, true);
+            if(!got.same(box.named(wanted[i]))) { note_failure(failures, names[i], wanted[i], got.name); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "an ASCII-only output gets the ascii box" {
+        options := render_options.of(80);
+        options.legacy_windows = true;
+        options.ascii_only = true;
+        failures := new list<string>();
+        names := new string[] { "rounded", "minimal_heavy_head", "simple_heavy", "heavy", "heavy_edge", "heavy_head" };
+        for(i : _int64 = 0; i < sizeof(names); i++) {
+            if(!box.named(names[i]).substitute(options, true).same(box.ascii())) { failures.add(names[i]); }
+        }
+        expect(io_strings.join(failures, ", ")).should_be("");
+    }
+}

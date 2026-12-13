@@ -1,0 +1,87 @@
+mod terminal_tests_columns;
+
+import ( std.testing, std.io, terminal, terminal_tests_support, terminal_tests_expected )
+
+/**
+ * terminal.columns: the animal names of rich's tests/test_columns.py laid out every way, and four panels aligned
+ * in equal columns (test_columns_align.py).
+ */
+
+def animals() : list<string> {
+    names := new list<string>();
+    names.add("Ursus americanus"); names.add("American buffalo"); names.add("Bison bison"); names.add("American crow");
+    names.add("Corvus brachyrhynchos"); names.add("American marten"); names.add("Martes americana"); names.add("American racer");
+    names.add("Coluber constrictor"); names.add("American woodcock"); names.add("Scolopax minor"); names.add("Anaconda (unidentified)");
+    names.add("Eunectes sp."); names.add("Andean goose"); names.add("Chloephaga melanoptera"); names.add("Ant");
+    names.add("Anteater, australian spiny"); names.add("Tachyglossus aculeatus"); names.add("Anteater, giant");
+    return names;
+}
+
+/** rich's render(): rules and the columns in every layout at a width of 100 */
+def render_all() : string {
+    colors_off();
+    out := new char_buffer(4096);
+    out.append(renderer.to_string(terminal.rule("empty"), 100, ""));
+    out.append(renderer.to_string(terminal.columns(new list<string>()), 100, ""));
+    c := terminal.columns(animals());
+    c.add("Myrmecophaga tridactyla");
+    out.append(renderer.to_string(terminal.rule("optimal"), 100, ""));
+    out.append(renderer.to_string(c, 100, ""));
+    out.append(renderer.to_string(terminal.rule("optimal, expand"), 100, ""));
+    c.expand(true);
+    out.append(renderer.to_string(c, 100, ""));
+    out.append(renderer.to_string(terminal.rule("column first, optimal"), 100, ""));
+    c.column_first(true);
+    c.expand(false);
+    out.append(renderer.to_string(c, 100, ""));
+    out.append(renderer.to_string(terminal.rule("column first, right to left"), 100, ""));
+    c.right_to_left(true);
+    out.append(renderer.to_string(c, 100, ""));
+    out.append(renderer.to_string(terminal.rule("equal columns, expand"), 100, ""));
+    c.equal(true);
+    c.expand(true);
+    out.append(renderer.to_string(c, 100, ""));
+    out.append(renderer.to_string(terminal.rule("fixed width"), 100, ""));
+    c.width(16);
+    c.expand(false);
+    out.append(renderer.to_string(c, 100, ""));
+    out.append("\n");
+    return out.build();
+}
+
+/** four small panels in expanded columns, aligned `how` ("" for none) */
+def panels_aligned(how: string) : columns {
+    c := new columns();
+    for(i : _int64 = 0; i < 4; i++) {
+        c.add(terminal.panel("foo").fit().box(box.square()).padding(0) as renderable);
+    }
+    c.expand(true);
+    if(how.size() > 0) { c.aligned(how); }
+    return c;
+}
+
+tests "terminal.columns" {
+    test "the animal names in every layout" {
+        expect(render_all()).should_be(expected.columns_render());
+    }
+
+    test "panels in equal columns, aligned left, centre and right" {
+        colors_off();
+        out := new char_buffer(2048);
+        out.append(renderer.to_string(terminal.rule("no align"), 100, ""));
+        out.append(renderer.to_string(panels_aligned(""), 100, ""));
+        out.append(renderer.to_string(terminal.rule("left align"), 100, ""));
+        out.append(renderer.to_string(panels_aligned("left"), 100, ""));
+        out.append(renderer.to_string(terminal.rule("center align"), 100, ""));
+        out.append(renderer.to_string(panels_aligned("center"), 100, ""));
+        out.append(renderer.to_string(terminal.rule("right align"), 100, ""));
+        out.append(renderer.to_string(panels_aligned("right"), 100, ""));
+        expect(out.build()).should_be(expected.columns_align());
+    }
+
+    test "the block word item() builds the same columns" {
+        colors_off();
+        c := terminal.columns { item("Ursus americanus"); item("Bison bison") };
+        expect(c.render(60)).should_be("Ursus americanus Bison bison\n");
+    }
+}

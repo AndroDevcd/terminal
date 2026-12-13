@@ -1,0 +1,67 @@
+mod terminal_tests_rule;
+
+import ( std.testing, std.io, terminal, terminal_tests_support, terminal_tests_expected )
+
+/**
+ * terminal.rule: a line with and without a title, in colour, aligned, with a wide title, with too little room,
+ * with other characters - rich's tests/test_rule.py as named rows.
+ */
+
+tests "terminal.rule" {
+    test "a rule, a titled rule, a styled title and a title too long, in colour at 16 cells" {
+        colors_on();
+        got := renderer.to_string(terminal.rule(), 16, "") + renderer.to_string(terminal.rule("foo"), 16, "")
+            + renderer.to_string(new rule(text.of("foo", style.of().bold())), 16, "") + renderer.to_string(terminal.rule("foobarbazeggfoobarbazegg"), 16, "");
+        expect(got).should_be(expected.rule_render());
+    }
+
+    test "an alignment that is not left, center or right is refused" {
+        expect_throws<illegal_argument_exception>() { terminal.rule("foo").aligned("foo"); };
+    }
+
+    test "the title at the left, in the centre, at the right" {
+        colors_off();
+        got := renderer.to_string(terminal.rule("foo"), 16, "") + renderer.to_string(terminal.rule("foo").left(), 16, "")
+            + renderer.to_string(terminal.rule("foo").centre(), 16, "") + renderer.to_string(terminal.rule("foo").right(), 16, "") + renderer.to_string(terminal.rule(), 16, "");
+        expect(got).should_be(expected.rule_align());
+    }
+
+    test "a wide title (CJK) is centred by cells" {
+        colors_off();
+        expect(renderer.to_string(terminal.rule("欢迎！"), 16, "")).should_be("──── 欢迎！ ────\n");
+    }
+
+    test "too little room for the title" {
+        colors_off();
+        failures := new list<string>();
+        hows := new string[] { "center", "left", "right" };
+        wanted3 := new string[] { "───\n", "… ─\n", "─ …\n" };
+        for(i : _int64 = 0; i < 3; i++) {
+            got := renderer.to_string(terminal.rule("Hello!").aligned(hows[i]), 3, "");
+            if(got != wanted3[i]) { note_failure(failures, "width 3 " + hows[i], wanted3[i], got); }
+        }
+        got4 := renderer.to_string(terminal.rule("ABCD"), 4, "");
+        if(got4 != "────\n") { note_failure(failures, "width 4 center", "────\n", got4); }
+        sides := new string[] { "left", "right" };
+        for(i : _int64 = 0; i < 2; i++) {
+            got := renderer.to_string(terminal.rule("ABCD").aligned(sides[i]), 2, "");
+            if(got != "──\n") { note_failure(failures, "width 2 " + sides[i], "──\n", got); }
+        }
+        wanted5 := new string[] { "─ … ─\n", "AB… ─\n", "─ AB…\n" };
+        for(i : _int64 = 0; i < 3; i++) {
+            got := renderer.to_string(terminal.rule("ABCD").aligned(hows[i]), 5, "");
+            if(got != wanted5[i]) { note_failure(failures, "width 5 " + hows[i], wanted5[i], got); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "other characters for the line" {
+        colors_off();
+        got := renderer.to_string(terminal.rule().characters("+*"), 16, "") + renderer.to_string(terminal.rule("foo").characters("+*"), 16, "") + renderer.to_string(terminal.rule().characters(".,"), 16, "");
+        expect(got).should_be(expected.rule_characters());
+    }
+
+    test "characters that take no cell are refused" {
+        expect_throws<illegal_argument_exception>() { terminal.rule().characters(""); };
+    }
+}

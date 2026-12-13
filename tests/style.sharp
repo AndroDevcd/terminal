@@ -1,0 +1,117 @@
+mod terminal_tests_style;
+
+import ( std.testing, std.io, terminal, terminal_tests_support )
+
+/**
+ * terminal.style: the words of a style, its ANSI codes, rendering with colours on and off, combining, parsing -
+ * rich's tests/test_style.py and test_color.py (the parts without links and meta) as named rows.
+ */
+
+/** every attribute on, red on black */
+def everything() : style {
+    return style.of().color("red").on("black").bold().dim().italic().underline().blink().blink2(true).reverse().conceal(true).strike().underline2(true).frame(true).encircle(true).overline(true);
+}
+
+tests "terminal.style" {
+    test "the words of a style" {
+        expect(style.of().bold(false).to_words()).should_be("not bold");
+        expect(style.of().color("red").bold(false).to_words()).should_be("not bold red");
+        expect(style.of().color("red").bold(false).italic().to_words()).should_be("not bold italic red");
+        expect(style.of().to_words()).should_be("none");
+        expect(style.of().bold().to_words()).should_be("bold");
+        expect(style.of().color("red").bold().to_words()).should_be("bold red");
+        expect(style.of().color("red").on("black").bold().to_words()).should_be("bold red on black");
+        expect(everything().to_words()).should_be("bold dim italic underline blink blink2 reverse conceal strike underline2 frame encircle overline red on black");
+        expect(style.of().link_to("foo").to_words()).should_be("link foo");
+    }
+
+    test "the ANSI codes, attributes first, then the colours" {
+        expect(everything().ansi_codes()).should_be("1;2;3;4;5;6;7;8;9;21;51;52;53;31;40");
+    }
+
+    test "rendering wraps the text in the codes while colours are on, and leaves it alone when off" {
+        colors_on();
+        expect(style.of().color("red").on("black").bold().render("foo")).should_be(esc("\v[1;31;40mfoo\v[0m"));
+        expect(style.of().render("foo")).should_be("foo");
+        expect(style.of().color("red").render("")).should_be("");
+        colors_off();
+        expect(style.of().color("red").render("foo")).should_be("foo");
+        colors_on();
+    }
+
+    test "parse reads rich's words" {
+        failures := new list<string>();
+        names := new string[] { "empty", "red", "not bold", "bold red on black", "bold link", "short words", "none" };
+        words := new string[] { "", "red", "not bold", "bold red on black", "bold link https://example.org", "b i u", "none" };
+        wanted := new string[] { "none", "red", "not bold", "bold red on black", "bold link https://example.org", "bold italic underline", "none" };
+        for(i : _int64 = 0; i < sizeof(names); i++) {
+            got := style.parse(words[i]).to_words();
+            if(got != wanted[i]) { note_failure(failures, names[i], wanted[i], got); }
+        }
+        expect(failing(failures)).should_be("");
+        expect(style.parse("").is_null());
+        expect(style.parse("bold red on black").same(style.of().color("red").on("black").bold()));
+    }
+
+    test "parse refuses words that are not a style" {
+        failures := new list<string>();
+        bad := new string[] { "on", "on nothing", "rgb(999,999,999)", "not monkey", "link" };
+        for(i : _int64 = 0; i < sizeof(bad); i++) {
+            refused : bool = false;
+            try { style.parse(bad[i]); } catch(e: illegal_argument_exception) { refused = true; }
+            if(!refused) { failures.add(bad[i]); }
+        }
+        expect(io_strings.join(failures, ", ")).should_be("");
+    }
+
+    test "a style says something or nothing" {
+        expect(style.of().is_null());
+        expect(!style.of().bold().is_null());
+        expect(!style.of().color("red").is_null());
+        expect(style.of().same(style.none()));
+    }
+
+    test "combining lays the second over the first" {
+        expect(style.of().color("red").combine(style.of().bold()).same(style.of().color("red").bold()));
+        expect(style.of().color("red").combine(null).same(style.of().color("red")));
+        expect(style.of().color("red").bold().combine(style.of().bold(false).color("green")).to_words()).should_be("not bold green");
+        expect(style.of().bold().color("yellow").on("red").background_style().same(style.of().on("red")));
+        colorless := style.of().bold().color("red").on("blue").without_color();
+        expect(colorless.foreground == null && colorless.background == null && colorless.has(style.bold_bit), "only the colours are gone");
+    }
+
+    test "colours and their codes" {
+        failures := new list<string>();
+        names := new string[] { "red", "bright_blue", "grey23", "default", "#ff8800", "rgb(249,38,114)", "color(237)", "white" };
+        fore := new string[] { "31", "94", "38;5;237", "39", "38;2;255;136;0", "38;2;249;38;114", "38;5;237", "37" };
+        back := new string[] { "41", "104", "48;5;237", "49", "48;2;255;136;0", "48;2;249;38;114", "48;5;237", "47" };
+        for(i : _int64 = 0; i < sizeof(names); i++) {
+            c := color.parse(names[i]);
+            if(c.ansi_codes(true) != fore[i] || c.ansi_codes(false) != back[i]) {
+                note_failure(failures, names[i], fore[i] + " / " + back[i], c.ansi_codes(true) + " / " + c.ansi_codes(false));
+            }
+        }
+        expect(failing(failures)).should_be("");
+        expect(color.named("red").number).should_be(1);
+        expect(color.named("black").kind).should_be(color.standard);
+        expect(color.of(237).kind).should_be(color.eight_bit);
+    }
+
+    test "colours that are not colours are refused" {
+        failures := new list<string>();
+        bad := new string[] { "nosuchcolor", "color(256)", "rgb(1,2)", "#12345", "rgb(300,0,0)" };
+        for(i : _int64 = 0; i < sizeof(bad); i++) {
+            refused : bool = false;
+            try { color.parse(bad[i]); } catch(e: illegal_argument_exception) { refused = true; }
+            if(!refused) { failures.add(bad[i]); }
+        }
+        expect(io_strings.join(failures, ", ")).should_be("");
+    }
+
+    test "blending for the pulse: grey23 is 58,58,58 and half way to the pulse colour is 153,48,86" {
+        grey := color.of(237).to_rgb();
+        expect(grey.red).should_be(58);
+        mixed := color.rgb(249, 38, 114).blend(color.of(237), 0.5);
+        expect(io_strings.int_to_string(mixed.red) + "," + io_strings.int_to_string(mixed.green) + "," + io_strings.int_to_string(mixed.blue)).should_be("153,48,86");
+    }
+}

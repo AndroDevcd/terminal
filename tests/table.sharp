@@ -1,0 +1,240 @@
+mod terminal_tests_table;
+
+import ( std.testing, std.io, terminal, terminal_tests_support, terminal_tests_expected )
+
+/**
+ * terminal.table: the big rendering sequence of rich's tests/test_table.py (widths, justification, row styles,
+ * lines, footer, edge, padding, fixed widths, no_wrap, leading), measurements, sections, vertical alignment, the
+ * header substitution of boxes, the placement of every box character, a grid's padding, and a rule inside a cell
+ * (test_rule_in_table.py).
+ */
+
+def strings(a: string) : list<string> { made := new list<string>(); made.add(a); return made; }
+def strings(a: string, b: string) : list<string> { made := new list<string>(); made.add(a); made.add(b); return made; }
+def strings(a: string, b: string, c: string) : list<string> { made := new list<string>(); made.add(a); made.add(b); made.add(c); return made; }
+def strings(a: string, b: string, c: string, d: string) : list<string> { made := new list<string>(); made.add(a); made.add(b); made.add(c); made.add(d); return made; }
+
+/** rich's render_tables(): the whole printed sequence at a console 60 cells wide without colours */
+def render_tables(measurements: list<string>) : string {
+    colors_off();
+    options := render_options.of(60);
+    out := new char_buffer(4096);
+    t := terminal.table().title("test table").caption("table caption").expand(false);
+    t.add_column("foo").footer("total").no_wrap().ellipsis();
+    t.add_column("bar").centre();
+    t.add_column("baz").right();
+    t.add_row(strings("Averlongwordgoeshere", "banana pancakes", ""));
+    measurements.add(renderer.measure(t, options).to_text());
+    t.expand(true);
+    measurements.add(renderer.measure(t, options).to_text());
+    for(width : _int64 = 10; width < 60; width += 5) {
+        out.append(renderer.to_string(t, width, 60, ""));
+    }
+    t.expand(false);
+    out.append(renderer.to_string(t, 60, "left"));
+    out.append(renderer.to_string(t, 60, "center"));
+    out.append(renderer.to_string(t, 60, "right"));
+    measurements.add(io_strings.int_to_string(t.row_count()));
+    t.row_styles("red", "yellow");
+    t.add_row(strings("Coffee"));
+    t.add_row(strings("Coffee", "Chocolate", "", "cinnamon"));
+    measurements.add(io_strings.int_to_string(t.row_count()));
+    out.append(renderer.to_string(t, 60, ""));
+    t.show_lines();
+    out.append(renderer.to_string(t, 60, ""));
+    t.show_footer();
+    out.append(renderer.to_string(t, 60, ""));
+    t.show_edge(false);
+    out.append(renderer.to_string(t, 60, ""));
+    t.padding(1);
+    out.append(renderer.to_string(t, 60, ""));
+    t.width(20);
+    measurements.add(renderer.measure(t, options).to_text());
+    t.expand(false);
+    measurements.add(renderer.measure(t, options).to_text());
+    t.expand(true);
+    out.append(renderer.to_string(t, 60, ""));
+    t.columns.at(0).no_wrap();
+    t.columns.at(1).no_wrap();
+    t.columns.at(2).no_wrap();
+    out.append(renderer.to_string(t, 60, ""));
+    t.padding(0);
+    t.width(60);
+    t.leading(1);
+    out.append(renderer.to_string(t, 60, ""));
+    return out.build();
+}
+
+/** a table of rich's test_vertical_align_top with the cells aligned `how` */
+def vertical_table(how: string) : table {
+    t := terminal.table().no_header().box(box.square());
+    t.add_column("");
+    t.columns.at(0).justified("left");
+    if(how == "top") { t.columns.at(0).top(); } else if(how == "middle") { t.columns.at(0).middle(); } else { t.columns.at(0).bottom(); }
+    t.add_row(strings("foo", "bar\nbar\nbar\nbar\nbar"));
+    return t;
+}
+
+/** the box of rich's test_placement_table_box_elements: a letter or digit for every character */
+def lettered_box() : box {
+    return new box("abcd\n1 23\nefgh\n4 56\nijkl\nmnop\n7 89\nqrst\n", true);
+}
+
+/** rich's placement table with the header and footer shown or not */
+def placement_table(show_header: bool, show_footer: bool) : table {
+    t := terminal.table().box(lettered_box()).show_header(show_header).show_footer(show_footer).padding(0);
+    t.add_column("Month").footer("MONTH").width(5);
+    t.add_column("Nickname").footer("NICKNAME").width(9);
+    t.add_column("Cost").footer("COST").width(4);
+    t.add_column("Gross").footer("GROSS").width(5);
+    t.add_row(strings("Dec", "Skywalker", "275M", "375M"));
+    t.add_row(strings("May", "Solo", "275M", "393M"));
+    t.add_section();
+    t.add_row(strings("Dec", "Last Jedi", "262M", "1333M"));
+    return t;
+}
+
+/** a table of rich's test_rule_in_table: ascii box, no header, a rule in the middle cell */
+def rule_table(expand: bool, ratio_first: bool) : table {
+    t := terminal.table().box(box.ascii()).no_header().expand(expand);
+    first := t.add_column("");
+    if(ratio_first) { first.ratio(1); }
+    t.add_column("");
+    t.add_row(strings("COL1", "COL2"));
+    middle := new list<renderable>();
+    middle.add(new text("COL1") as renderable);
+    line := terminal.rule();
+    if(expand) { line.style(null); }
+    middle.add(line as renderable);
+    t.add_row(middle);
+    t.add_row(strings("COL1", "COL2"));
+    return t;
+}
+
+tests "terminal.table" {
+    test "the rendering sequence of rich's test_render_table" {
+        measurements := new list<string>();
+        got := render_tables(measurements);
+        expect(io_strings.join(measurements, " ")).should_be("(41, 48) (41, 48) 1 3 (20, 20) (20, 20)");
+        expect(got).should_be(expected.table_render());
+    }
+
+    test "measuring: a negative width is nothing, a width is what it is, min_width holds" {
+        colors_off();
+        options := render_options.of(80);
+        t := terminal.table();
+        t.add_column("test_header");
+        t.width(-1);
+        expect(renderer.measure(t, options).to_text()).should_be("(0, 0)");
+        t2 := terminal.table();
+        t2.add_column("test_header");
+        expect(t2.measure(options.update_width(10)).to_text()).should_be("(10, 10)");
+        t3 := terminal.table().min_width(30);
+        t3.add_column("foo");
+        t3.add_row(strings("bar"));
+        expect(t3.measure(options.update_width(100)).to_text()).should_be("(30, 30)");
+        failures := new list<string>();
+        foreach(line in io_strings.split_lines(renderer.to_string(t3, 80, ""))) {
+            if(cells.cell_len(line) != 30) { failures.add("\"" + line + "\""); }
+        }
+        expect(io_strings.join(failures, ", ")).should_be("");
+    }
+
+    test "a table without columns is one empty line" {
+        colors_off();
+        expect(renderer.to_string(terminal.table(), 80, "")).should_be("\n");
+    }
+
+    test "the style of a row: the row styles in turn and the row's own" {
+        t := terminal.table();
+        t.add_row(strings("foo"));
+        t.add_row(strings("bar")).style("on red");
+        expect(t.row_style(0).is_null());
+        expect(t.row_style(1).same(style.parse("on red")));
+    }
+
+    test "cells aligned to the top, middle and bottom of a tall row" {
+        colors_off();
+        got := renderer.to_string(vertical_table("top"), 80, "") + "\n" + renderer.to_string(vertical_table("middle"), 80, "") + "\n" + renderer.to_string(vertical_table("bottom"), 80, "") + "\n";
+        expect(got).should_be(expected.table_vertical_align());
+    }
+
+    test "a box with a special header edge is swapped for its plain one when there is no header" {
+        colors_off();
+        failures := new list<string>();
+        names := new string[] { "none", "heavy_head", "square_double_head", "minimal_double_head", "minimal_heavy_head", "ascii_double_head" };
+        wanted := new string[] {
+            " 1  2 \n 3  4 \n",
+            "┌───┬───┐\n│ 1 │ 2 │\n│ 3 │ 4 │\n└───┴───┘\n",
+            "┌───┬───┐\n│ 1 │ 2 │\n│ 3 │ 4 │\n└───┴───┘\n",
+            "    ╷    \n  1 │ 2  \n  3 │ 4  \n    ╵    \n",
+            "    ╷    \n  1 │ 2  \n  3 │ 4  \n    ╵    \n",
+            "+---+---+\n| 1 | 2 |\n| 3 | 4 |\n+---+---+\n"
+        };
+        for(i : _int64 = 0; i < sizeof(names); i++) {
+            t := terminal.table().no_header();
+            if(names[i] == "none") { t.no_box(); } else { t.box(names[i]); }
+            t.add_column("");
+            t.add_column("");
+            t.add_row(strings("1", "2"));
+            t.add_row(strings("3", "4"));
+            got := renderer.to_string(t, 80, "");
+            if(got != wanted[i]) { note_failure(failures, names[i], wanted[i], got); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "sections draw a line under a row" {
+        colors_off();
+        t := terminal.table();
+        t.add_column("foo");
+        t.add_section();
+        t.add_row(strings("row1"));
+        t.add_row(strings("row2")).section();
+        t.add_row(strings("row3"));
+        t.add_row(strings("row4"));
+        t.add_section();
+        t.add_row(strings("row5"));
+        t.add_section();
+        expect(renderer.to_string(t, 80, "")).should_be(expected.table_section());
+    }
+
+    test "every box character lands in its place, with and without header and footer" {
+        colors_off();
+        failures := new list<string>();
+        wanted := new string[] { expected.table_placement_0(), expected.table_placement_1(), expected.table_placement_2(), expected.table_placement_3() };
+        headers := new bool[] { false, true, false, true };
+        footers := new bool[] { false, false, true, true };
+        names := new string[] { "no header, no footer", "header", "footer", "header and footer" };
+        for(i : _int64 = 0; i < 4; i++) {
+            got := renderer.to_string(placement_table(headers[i], footers[i]), 28, "");
+            if(got != wanted[i]) { note_failure(failures, names[i], wanted[i], got); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "a grid's padding is even between cells" {
+        colors_off();
+        t := table.grid().padding(0, 1);
+        for(i : _int64 = 0; i < 3; i++) { t.add_column("").width(3); }
+        t.add_row(strings("aaa", "aaa", "aaa"));
+        expect(renderer.to_string(t, 80, "")).should_be("aaa aaa aaa\n");
+    }
+
+    test "the block words build the same table" {
+        colors_off();
+        t := terminal.table {
+            title("Packages");
+            column("name"); column("version").centre(); column("size").right();
+            row("yaml", "0.1.3", "12 kB"); row("markdown", "0.1.0", "80 kB")
+        };
+        expect(t.render(60)).should_be("           Packages           \n┏━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━┓\n┃ name     ┃ version ┃  size ┃\n┡━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━┩\n│ yaml     │  0.1.3  │ 12 kB │\n│ markdown │  0.1.0  │ 80 kB │\n└──────────┴─────────┴───────┘\n");
+    }
+
+    test "a rule inside a cell: the table not expanded, expanded, and with a ratio column" {
+        colors_off();
+        expect(renderer.to_string(rule_table(false, false), 32, "")).should_be("+-------------+\n| COL1 | COL2 |\n| COL1 | ──── |\n| COL1 | COL2 |\n+-------------+\n");
+        expect(renderer.to_string(rule_table(true, false), 32, "")).should_be("+------------------------------+\n| COL1          | COL2         |\n| COL1          | ──────────── |\n| COL1          | COL2         |\n+------------------------------+\n");
+        expect(renderer.to_string(rule_table(true, true), 32, "")).should_be("+------------------------------+\n| COL1                  | COL2 |\n| COL1                  | ──── |\n| COL1                  | COL2 |\n+------------------------------+\n");
+    }
+}
