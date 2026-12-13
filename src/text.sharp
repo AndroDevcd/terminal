@@ -1,0 +1,938 @@
+mod terminal;
+
+import ( std.io, std.io.console )
+
+/**
+ * A stretch of a text that has a style: from `start` up to (not including) `end`, counted in characters.
+ */
+class text_span {
+    start : _int64 = 0;
+    end : _int64 = 0;
+    look : style;
+
+    text_span(start: _int64, end: _int64, look: style) {
+        self->start = start;
+        self->end = end;
+        self->look = look;
+    }
+
+    /** true when the span covers at least one character */
+    def is_real() : bool {
+        return end > start;
+    }
+
+    /** the same span moved by `offset` characters */
+    def moved(offset: _int64) : text_span {
+        return new text_span(start + offset, end + offset, look);
+    }
+
+    /** "(start, end, style words)" */
+    def to_text() : string {
+        return "(" + io_strings.int_to_string(start) + ", " + io_strings.int_to_string(end) + ", " + look.to_words() + ")";
+    }
+}
+
+/**
+ * Text with styles: a whole style for the whole and spans with a style of their own. It wraps to a width, is
+ * justified, truncated with an ellipsis, padded and aligned, and renders to segments; printed, it carries its
+ * ANSI codes while colours are on and is plain otherwise.
+ *
+ *     println(terminal.text("error").red().bold() + " " + terminal.text("ok").green());
+ *     t := terminal.text("Hello, World").stylize(style.of().italic(), 7, 12);     // one stretch italic
+ *     t.plain()                                     "Hello, World"
+ *     t.cell_len()                                  12
+ *     lines := t.wrap(5)                            the lines of it, wrapped to 5 cells
+ *
+ * Positions are characters (code points), as in Python, not bytes. Line ends inside the text are kept; a text
+ * printed alone ends with its `end` ("\n" unless changed). This is rich's Text (rich/text.py) in Sharp's shape:
+ * every setting returns the text itself, so calls chain. Python's rich has Text, Go's lipgloss styles whole
+ * strings, Java's JLine has AttributedString.
+ */
+class text : renderable, printable {
+    /** the characters */
+    points : _int64[] = new _int64[0];
+    /** the stretches with a style of their own, in the order they were added */
+    spans : list<text_span> = new list<text_span>();
+    /** the style of the whole, or null */
+    whole : style? = null;
+    /** "", "default", "left", "center", "right" or "full" */
+    justify : string = "";
+    /** "", "fold", "crop", "ellipsis" or "ignore" */
+    overflow : string = "";
+    /** -1 not said, 0 wrap, 1 never wrap */
+    no_wrap : _int64 = -1;
+    /** what a printed text ends with */
+    end : string = "\n";
+    /** the width of a tab, or -1 for the default of 8 */
+    tab_size : _int64 = -1;
+    private plain_cache : string? = null;
+
+    text() { }
+
+    text(plain: string) {
+        points = code_points.of(code_points.strip_control_codes(plain));
+    }
+
+    text(plain: string, look: style?) {
+        points = code_points.of(code_points.strip_control_codes(plain));
+        whole = look;
+    }
+
+    /** a text from `plain` */
+    static def of(plain: string) : text {
+        return new text(plain);
+    }
+
+    /** a text from `plain` with the whole style `look` */
+    static def of(plain: string, look: style?) : text {
+        return new text(plain, look);
+    }
+
+    /** a text from its characters */
+    static def of_points(chars: _int64[]) : text {
+        made := new text();
+        made.points = chars;
+        return made;
+    }
+
+    /** a text whose characters are all styled with `look` as a span (rich's Text.styled) (not as the whole style: padding added later stays plain) */
+    static def spanned(plain: string, look: style) : text {
+        made := new text(plain);
+        made.stylize(look);
+        return made;
+    }
+
+    /** the characters as a string */
+    def plain() : string {
+        if(plain_cache == null) { plain_cache = code_points.to_string(points); }
+        return plain_cache!!;
+    }
+
+    /** new characters; spans that reach beyond the new end are cut */
+    def set_plain(new_plain: string) : self {
+        set_points(code_points.of(code_points.strip_control_codes(new_plain)));
+        return self;
+    }
+
+    /** new characters as points */
+    def set_points(new_points: _int64[]) : self {
+        old_length : _int64 = sizeof(points);
+        points = new_points;
+        plain_cache = null;
+        if(old_length > sizeof(points)) { trim_spans(); }
+        return self;
+    }
+
+    /** the number of characters */
+    def length() : _int64 {
+        return sizeof(points);
+    }
+
+    /** the number of cells the text takes */
+    def cell_len() : _int64 {
+        return cells.cell_len(points);
+    }
+
+    /** true when there is at least one character */
+    def is_real() : bool {
+        return sizeof(points) > 0;
+    }
+
+    /** the text as it is printed: with ANSI codes while colours are on */
+    override def to_string() : string? {
+        return segments.to_string(render_segments(""));
+    }
+
+    /** a new text: this one (its base style kept to its own characters) followed by `more`, plain */
+    def operator+(more: string) : text {
+        made := blank_copy();
+        made.whole = null;
+        made.append_text(self);
+        made.append(more);
+        return made;
+    }
+
+    /** a new text: this one followed by `more`, each keeping its own styles */
+    def operator+(more: text) : text {
+        made := blank_copy();
+        made.whole = null;
+        made.append_text(self);
+        made.append_text(more);
+        return made;
+    }
+
+    /** true when `other` has the same characters and the same spans */
+    def same(other: text) : bool {
+        if(!code_points.same(points, other.points)) { return false; }
+        if(spans.size() != other.spans.size()) { return false; }
+        for(i : _int64 = 0; i < spans.size(); i++) {
+            a := spans.at(i);
+            b := other.spans.at(i);
+            if(a.start != b.start || a.end != b.end || !a.look.same(b.look)) { return false; }
+        }
+        return true;
+    }
+
+    /* ---------------------------------------------------------------- settings */
+
+    /** the whole style */
+    def style(look: style?) : self { whole = look; return self; }
+    /** the whole style with the attribute */
+    def bold() : self { whole = base_or_none().bold(); return self; }
+    def dim() : self { whole = base_or_none().dim(); return self; }
+    def italic() : self { whole = base_or_none().italic(); return self; }
+    def underline() : self { whole = base_or_none().underline(); return self; }
+    def strike() : self { whole = base_or_none().strike(); return self; }
+    def reverse() : self { whole = base_or_none().reverse(); return self; }
+    /** the whole style with the text colour */
+    def color(c: color) : self { whole = base_or_none().color(c); return self; }
+    def color(name: string) : self { whole = base_or_none().color(name); return self; }
+    /** the whole style with the background colour */
+    def on(c: color) : self { whole = base_or_none().on(c); return self; }
+    def on(name: string) : self { whole = base_or_none().on(name); return self; }
+    def black() : self { whole = base_or_none().black(); return self; }
+    def red() : self { whole = base_or_none().red(); return self; }
+    def green() : self { whole = base_or_none().green(); return self; }
+    def yellow() : self { whole = base_or_none().yellow(); return self; }
+    def blue() : self { whole = base_or_none().blue(); return self; }
+    def magenta() : self { whole = base_or_none().magenta(); return self; }
+    def cyan() : self { whole = base_or_none().cyan(); return self; }
+    def white() : self { whole = base_or_none().white(); return self; }
+    def bright_black() : self { whole = base_or_none().bright_black(); return self; }
+    def bright_red() : self { whole = base_or_none().bright_red(); return self; }
+    def bright_green() : self { whole = base_or_none().bright_green(); return self; }
+    def bright_yellow() : self { whole = base_or_none().bright_yellow(); return self; }
+    def bright_blue() : self { whole = base_or_none().bright_blue(); return self; }
+    def bright_magenta() : self { whole = base_or_none().bright_magenta(); return self; }
+    def bright_cyan() : self { whole = base_or_none().bright_cyan(); return self; }
+    def bright_white() : self { whole = base_or_none().bright_white(); return self; }
+
+    private def base_or_none() : style {
+        if(whole == null) { return terminal#style.none(); }
+        return whole!!;
+    }
+
+    /** justified left, "center", "right" or "full" when rendered */
+    def justified(how: string) : self { justify = how; return self; }
+    def left() : self { justify = "left"; return self; }
+    def centre() : self { justify = "center"; return self; }
+    def center() : self { justify = "center"; return self; }
+    def right() : self { justify = "right"; return self; }
+    def full() : self { justify = "full"; return self; }
+    /** what happens to a line too long for the width: "fold", "crop", "ellipsis" or "ignore" */
+    def overflowing(how: string) : self { overflow = how; return self; }
+    def ellipsis() : self { overflow = "ellipsis"; return self; }
+    def crop() : self { overflow = "crop"; return self; }
+    def fold() : self { overflow = "fold"; return self; }
+    /** never wrapped */
+    def nowrap() : self { no_wrap = 1; return self; }
+    /** wrapped or not */
+    def nowrap(on: bool) : self { if(on) { no_wrap = 1; } else { no_wrap = 0; } return self; }
+    /** what a printed text ends with ("\n" unless changed) */
+    def ends_with(what: string) : self { end = what; return self; }
+    /** the width of a tab */
+    def tabs(size: _int64) : self { tab_size = size; return self; }
+
+    /* ---------------------------------------------------------------- copies */
+
+    /** a text with the same settings and no characters */
+    def blank_copy() : text {
+        made := new text();
+        made.whole = whole;
+        made.justify = justify;
+        made.overflow = overflow;
+        made.no_wrap = no_wrap;
+        made.end = end;
+        made.tab_size = tab_size;
+        return made;
+    }
+
+    /** a text with the same settings and `plain` as its characters */
+    def blank_copy(plain: string) : text {
+        made := blank_copy();
+        made.points = code_points.of(code_points.strip_control_codes(plain));
+        return made;
+    }
+
+    /** an exact copy */
+    def copy() : text {
+        made := blank_copy();
+        made.points = points;
+        made.plain_cache = plain_cache;
+        foreach(span in spans) { made.spans.add(span); }
+        return made;
+    }
+
+    /* ---------------------------------------------------------------- styles */
+
+    /** `look` on the whole text */
+    def stylize(look: style?) : self {
+        return stylize(look, 0, sizeof(points));
+    }
+
+    /** `look` on the characters from `start` up to `end_at` (a negative number counts from the end) */
+    def stylize(look: style?, start: _int64, end_at: _int64) : self {
+        if(look == null || look!!.is_null()) { return self; }
+        length : _int64 = sizeof(points);
+        if(start < 0) { start = length + start; }
+        if(end_at < 0) { end_at = length + end_at; }
+        if(start >= length || end_at <= start) { return self; }
+        if(end_at > length) { end_at = length; }
+        spans.add(new text_span(start, end_at, look!!));
+        return self;
+    }
+
+    /** `look` on the whole text, under every style already there */
+    def stylize_before(look: style?) : self {
+        return stylize_before(look, 0, sizeof(points));
+    }
+
+    /** `look` under the styles already there, from `start` up to `end_at` */
+    def stylize_before(look: style?, start: _int64, end_at: _int64) : self {
+        if(look == null || look!!.is_null()) { return self; }
+        length : _int64 = sizeof(points);
+        if(start < 0) { start = length + start; }
+        if(end_at < 0) { end_at = length + end_at; }
+        if(start >= length || end_at <= start) { return self; }
+        if(end_at > length) { end_at = length; }
+        spans.insert(0, new text_span(start, end_at, look!!));
+        return self;
+    }
+
+    /** the style of the character at `offset` (negative from the end): the whole with every span over it */
+    def style_at(offset: _int64) : style {
+        if(offset < 0) { offset = sizeof(points) + offset; }
+        result : style = base_or_none();
+        foreach(span in spans) {
+            if(span.end > offset && offset >= span.start) { result = result.combine(span.look); }
+        }
+        return result;
+    }
+
+    /** spans reaching beyond the text are cut, spans starting beyond it are dropped */
+    private def trim_spans() {
+        max_offset : _int64 = sizeof(points);
+        kept := new list<text_span>();
+        foreach(span in spans) {
+            if(span.start >= max_offset) { continue; }
+            if(span.end < max_offset) { kept.add(span); }
+            else { kept.add(new text_span(span.start, max_offset, span.look)); }
+        }
+        spans = kept;
+    }
+
+    /* ---------------------------------------------------------------- changing the characters */
+
+    /** `more` at the end, plain */
+    def append(more: string) : self {
+        return append(more, null);
+    }
+
+    /** `more` at the end, with its own style */
+    def append(more: string, look: style?) : self {
+        added := code_points.of(code_points.strip_control_codes(more));
+        if(sizeof(added) == 0) { return self; }
+        offset : _int64 = sizeof(points);
+        points = code_points.concat(points, added);
+        plain_cache = null;
+        if(look != null && !look!!.is_null()) {
+            spans.add(new text_span(offset, offset + sizeof(added), look!!));
+        }
+        return self;
+    }
+
+    /** `more` at the end, its whole style and spans kept */
+    def append_text(more: text) : self {
+        offset : _int64 = sizeof(points);
+        more_length : _int64 = sizeof(more.points);
+        if(more.whole != null && !more.whole!!.is_null()) {
+            spans.add(new text_span(offset, offset + more_length, more.whole!!));
+        }
+        more_spans := new list<text_span>();
+        foreach(span in more.spans) { more_spans.add(span); }
+        points = code_points.concat(points, more.points);
+        plain_cache = null;
+        foreach(span in more_spans) { spans.add(span.moved(offset)); }
+        return self;
+    }
+
+    /** white space at the end removed */
+    def rstrip() : self {
+        set_points(code_points.rstrip(points));
+        return self;
+    }
+
+    /** white space at the end removed as far as needed to get down to `size` characters */
+    def rstrip_end(size: _int64) : self {
+        length : _int64 = sizeof(points);
+        if(length > size) {
+            excess : _int64 = length - size;
+            spaces : _int64 = code_points.trailing_spaces(points);
+            if(spaces > 0) {
+                cut : _int64 = spaces;
+                if(excess < cut) { cut = excess; }
+                right_crop(cut);
+            }
+        }
+        return self;
+    }
+
+    /** padded with spaces or cut to exactly `new_length` characters */
+    def set_length(new_length: _int64) : self {
+        length : _int64 = sizeof(points);
+        if(length < new_length) { pad_right(new_length - length); }
+        else if(length > new_length) { right_crop(length - new_length); }
+        return self;
+    }
+
+    /** `amount` characters taken off the end */
+    def right_crop(amount: _int64) : self {
+        max_offset : _int64 = sizeof(points) - amount;
+        kept := new list<text_span>();
+        foreach(span in spans) {
+            if(span.start >= max_offset) { continue; }
+            if(span.end < max_offset) { kept.add(span); }
+            else { kept.add(new text_span(span.start, max_offset, span.look)); }
+        }
+        spans = kept;
+        points = code_points.slice(points, 0, max_offset);
+        plain_cache = null;
+        return self;
+    }
+
+    /** cut to `max_width` cells by `how` ("ellipsis": the last cell is "…"; null for this text's overflow) and padded to it when `pad` */
+    def truncate(max_width: _int64, how: string, pad: bool) : self {
+        used : string = how;
+        if(used.size() == 0) { used = overflow; }
+        if(used.size() == 0) { used = "fold"; }
+        if(used != "ignore") {
+            length : _int64 = cells.cell_len(points);
+            if(length > max_width) {
+                if(used == "ellipsis") {
+                    set_plain(cells.set_cell_size(plain(), max_width - 1) + "…");
+                } else {
+                    set_plain(cells.set_cell_size(plain(), max_width));
+                }
+            }
+            if(pad && length < max_width) {
+                points = code_points.concat(points, code_points.repeated(32, max_width - length));
+                plain_cache = null;
+            }
+        }
+        return self;
+    }
+
+    /** cut to `max_width` cells by this text's overflow */
+    def truncate(max_width: _int64) : self {
+        return truncate(max_width, "", false);
+    }
+
+    /** `count` of `character` (one character) on both sides */
+    def pad(count: _int64, character: string) : self {
+        if(count <= 0) { return self; }
+        ch : _int64 = code_points.of(character)[0];
+        filler := code_points.repeated(ch, count);
+        points = code_points.concat(code_points.concat(filler, points), filler);
+        plain_cache = null;
+        moved := new list<text_span>();
+        foreach(span in spans) { moved.add(span.moved(count)); }
+        spans = moved;
+        return self;
+    }
+
+    /** `count` spaces on both sides */
+    def pad(count: _int64) : self {
+        return pad(count, " ");
+    }
+
+    /** `count` of `character` on the left */
+    def pad_left(count: _int64, character: string) : self {
+        if(count <= 0) { return self; }
+        ch : _int64 = code_points.of(character)[0];
+        points = code_points.concat(code_points.repeated(ch, count), points);
+        plain_cache = null;
+        moved := new list<text_span>();
+        foreach(span in spans) { moved.add(span.moved(count)); }
+        spans = moved;
+        return self;
+    }
+
+    def pad_left(count: _int64) : self {
+        return pad_left(count, " ");
+    }
+
+    /** `count` of `character` on the right */
+    def pad_right(count: _int64, character: string) : self {
+        if(count <= 0) { return self; }
+        ch : _int64 = code_points.of(character)[0];
+        points = code_points.concat(points, code_points.repeated(ch, count));
+        plain_cache = null;
+        return self;
+    }
+
+    def pad_right(count: _int64) : self {
+        return pad_right(count, " ");
+    }
+
+    /** cut to `width` and padded with `character` to it, the text at the "left", "center" or "right" */
+    def align(how: string, width: _int64, character: string) : self {
+        truncate(width);
+        excess : _int64 = width - cells.cell_len(points);
+        if(excess > 0) {
+            if(how == "left") { pad_right(excess, character); }
+            else if(how == "center") {
+                left_side : _int64 = excess / 2;
+                pad_left(left_side, character);
+                pad_right(excess - left_side, character);
+            } else { pad_left(excess, character); }
+        }
+        return self;
+    }
+
+    def align(how: string, width: _int64) : self {
+        return align(how, width, " ");
+    }
+
+    /** the spans that reach the end made `spaces` longer, and that many spaces added (they get the last character's styles) */
+    def extend_style(spaces: _int64) : self {
+        if(spaces <= 0) { return self; }
+        end_offset : _int64 = sizeof(points);
+        if(spans.size() > 0) {
+            grown := new list<text_span>();
+            foreach(span in spans) {
+                if(span.end >= end_offset) { grown.add(new text_span(span.start, span.end + spaces, span.look)); }
+                else { grown.add(span); }
+            }
+            spans = grown;
+        }
+        points = code_points.concat(points, code_points.repeated(32, spaces));
+        plain_cache = null;
+        return self;
+    }
+
+    /** tabs turned into spaces up to the next multiple of `size` (-1: this text's tab size, else 8) */
+    def expand_tabs(size: _int64) : self {
+        if(!code_points.contains(points, 9)) { return self; }
+        if(size < 0) { size = tab_size; }
+        if(size < 0) { size = 8; }
+        new_lines := new list<text>();
+        foreach(line in split("\n", true, false)) {
+            if(!code_points.contains(line.points, 9)) {
+                new_lines.add(line);
+                continue;
+            }
+            cell_position : _int64 = 0;
+            foreach(part in line.split("\t", true, false)) {
+                n : _int64 = sizeof(part.points);
+                if(n > 0 && part.points[n - 1] == 9) {
+                    part.points[n - 1] = 32;
+                    part.plain_cache = null;
+                    cell_position += part.cell_len();
+                    remainder : _int64 = cell_position % size;
+                    if(remainder != 0) {
+                        extra : _int64 = size - remainder;
+                        part.extend_style(extra);
+                        cell_position += extra;
+                    }
+                } else {
+                    cell_position += part.cell_len();
+                }
+                new_lines.add(part);
+            }
+        }
+        joined := new text().join(new_lines);
+        points = joined.points;
+        plain_cache = null;
+        spans = joined.spans;
+        return self;
+    }
+
+    def expand_tabs() : self {
+        return expand_tabs(-1);
+    }
+
+    /* ---------------------------------------------------------------- splitting and joining */
+
+    /** `lines` joined with this text between them (its whole style becomes a span of the joint) */
+    def join(lines: list<text>) : text {
+        made := blank_copy();
+        parts := new list<text>();
+        if(sizeof(points) > 0) {
+            for(i : _int64 = 0; i < lines.size(); i++) {
+                parts.add(lines.at(i));
+                if(i < lines.size() - 1) { parts.add(self); }
+            }
+        } else {
+            parts = lines;
+        }
+        total : _int64 = 0;
+        foreach(part in parts) { total += sizeof(part.points); }
+        all := new _int64[total];
+        offset : _int64 = 0;
+        foreach(part in parts) {
+            n : _int64 = sizeof(part.points);
+            for(i : _int64 = 0; i < n; i++) { all[offset + i] = part.points[i]; }
+            if(part.whole != null && !part.whole!!.is_null()) {
+                made.spans.add(new text_span(offset, offset + n, part.whole!!));
+            }
+            foreach(span in part.spans) { made.spans.add(span.moved(offset)); }
+            offset += n;
+        }
+        made.points = all;
+        return made;
+    }
+
+    /** the parts between the `separator`s; with `include_separator` each part keeps its separator; `allow_blank` keeps an empty last part */
+    def split(separator: string, include_separator: bool, allow_blank: bool) : list<text> {
+        sep := code_points.of(separator);
+        if(sizeof(sep) == 0) { throw new illegal_argument_exception("text.split: the separator must not be empty"); }
+        n : _int64 = sizeof(points);
+        if(code_points.find(points, sep, 0) < 0) {
+            one := new list<text>();
+            one.add(copy());
+            return one;
+        }
+        offsets := new list<_int64>();
+        at : _int64 = code_points.find(points, sep, 0);
+        while(at >= 0) {
+            if(include_separator) {
+                offsets.add(at + sizeof(sep));
+            } else {
+                offsets.add(at);
+                offsets.add(at + sizeof(sep));
+            }
+            at = code_points.find(points, sep, at + sizeof(sep));
+        }
+        pieces := divide(offsets);
+        lines := new list<text>();
+        if(include_separator) {
+            lines = pieces;
+        } else {
+            foreach(piece in pieces) {
+                if(!code_points.same(piece.points, sep)) { lines.add(piece); }
+            }
+        }
+        if(!allow_blank && n >= sizeof(sep) && code_points.same(code_points.slice(points, n - sizeof(sep), n), sep)) {
+            lines.remove_at(lines.size() - 1);
+        }
+        return lines;
+    }
+
+    /** the lines of the text (split at "\n"; a trailing line end gives no empty last line) */
+    def split() : list<text> {
+        return split("\n", false, false);
+    }
+
+    /** the text cut at the character `offsets` (rising): one text per piece, the spans shared out */
+    def divide(offsets: list<_int64>) : list<text> {
+        result := new list<text>();
+        if(offsets.size() == 0) {
+            result.add(copy());
+            return result;
+        }
+        n : _int64 = sizeof(points);
+        starts := new list<_int64>();
+        ends := new list<_int64>();
+        previous : _int64 = 0;
+        foreach(offset in offsets) {
+            starts.add(previous);
+            ends.add(offset);
+            previous = offset;
+        }
+        starts.add(previous);
+        ends.add(n);
+        line_count : _int64 = starts.size();
+        for(i : _int64 = 0; i < line_count; i++) {
+            piece := new text();
+            piece.points = code_points.slice(points, starts.at(i), ends.at(i));
+            piece.whole = whole;
+            piece.justify = justify;
+            piece.overflow = overflow;
+            result.add(piece);
+        }
+        if(spans.size() == 0) { return result; }
+        foreach(span in spans) {
+            for(line_no : _int64 = 0; line_no < line_count; line_no++) {
+                line_start : _int64 = starts.at(line_no);
+                line_end : _int64 = ends.at(line_no);
+                if(span.end < line_start || span.start > line_end) { continue; }
+                new_start : _int64 = span.start - line_start;
+                if(new_start < 0) { new_start = 0; }
+                new_end : _int64 = span.end - line_start;
+                if(new_end > line_end - line_start) { new_end = line_end - line_start; }
+                if(new_end > new_start) {
+                    result.at(line_no).spans.add(new text_span(new_start, new_end, span.look));
+                }
+            }
+        }
+        return result;
+    }
+
+    /* ---------------------------------------------------------------- wrapping */
+
+    /** the character offsets at which the characters `chars` break to fit `width` cells (rich's divide_line) */
+    static def wrap_offsets(chars: _int64[], width: _int64, fold: bool) : list<_int64> {
+        breaks := new list<_int64>();
+        n : _int64 = sizeof(chars);
+        cell_offset : _int64 = 0;
+        position : _int64 = 0;
+        while(position < n) {
+            // a word: leading white space, the word itself, trailing white space
+            start : _int64 = position;
+            i : _int64 = position;
+            while(i < n && code_points.is_space(chars[i])) { i++; }
+            if(i >= n) { break; }
+            while(i < n && !code_points.is_space(chars[i])) { i++; }
+            while(i < n && code_points.is_space(chars[i])) { i++; }
+            word := code_points.slice(chars, start, i);
+            position = i;
+            word_length : _int64 = cells.cell_len(code_points.rstrip(word));
+            remaining : _int64 = width - cell_offset;
+            if(remaining >= word_length) {
+                cell_offset += cells.cell_len(word);
+            } else if(word_length > width) {
+                if(fold) {
+                    folded := cells.chop_cells(code_points.to_string(word), width);
+                    at : _int64 = start;
+                    for(k : _int64 = 0; k < folded.size(); k++) {
+                        if(at > 0) { breaks.add(at); }
+                        if(k == folded.size() - 1) {
+                            cell_offset = cells.cell_len(folded.at(k));
+                        } else {
+                            at += sizeof(code_points.of(folded.at(k)));
+                        }
+                    }
+                } else {
+                    if(start > 0) { breaks.add(start); }
+                    cell_offset = cells.cell_len(word);
+                }
+            } else if(cell_offset > 0 && start > 0) {
+                breaks.add(start);
+                cell_offset = cells.cell_len(word);
+            }
+        }
+        return breaks;
+    }
+
+    /**
+     * The text wrapped to `width` cells: a list of lines, each justified by `how` ("" for this text's own, then
+     * "default"), too-long lines handled by `overflow_how` ("" for this text's own, then "fold"), tabs `tab` wide, not
+     * wrapped at all when `wrap_off` (then only cropped).
+     */
+    def wrap(width: _int64, how: string, overflow_how: string, tab: _int64, wrap_off: bool) : list<text> {
+        wrap_justify : string = how;
+        if(wrap_justify.size() == 0) { wrap_justify = justify; }
+        if(wrap_justify.size() == 0) { wrap_justify = "default"; }
+        wrap_overflow : string = overflow_how;
+        if(wrap_overflow.size() == 0) { wrap_overflow = overflow; }
+        if(wrap_overflow.size() == 0) { wrap_overflow = "fold"; }
+        never : bool = wrap_off;
+        if(no_wrap == 1) { never = true; }
+        if(overflow_how == "ignore") { never = true; }
+        lines := new list<text>();
+        foreach(line in split("\n", false, true)) {
+            if(code_points.contains(line.points, 9)) { line.expand_tabs(tab); }
+            new_lines := new list<text>();
+            if(never) {
+                if(overflow_how == "ignore") {
+                    lines.add(line);
+                    continue;
+                }
+                new_lines.add(line);
+            } else {
+                new_lines = line.divide(wrap_offsets(line.points, width, wrap_overflow == "fold"));
+                foreach(piece in new_lines) { piece.rstrip_end(width); }
+            }
+            if(wrap_justify.size() > 0) {
+                text_lines.justify(new_lines, width, wrap_justify, wrap_overflow);
+            }
+            foreach(piece in new_lines) { piece.truncate(width, wrap_overflow, false); }
+            lines.add_all(new_lines);
+        }
+        return lines;
+    }
+
+    /** the text wrapped to `width` with its own settings */
+    def wrap(width: _int64) : list<text> {
+        return wrap(width, "", "", 8, false);
+    }
+
+    /** the lines of the text, each cut or padded to exactly `width` characters */
+    def fit(width: _int64) : list<text> {
+        lines := new list<text>();
+        foreach(line in split()) {
+            line.set_length(width);
+            lines.add(line);
+        }
+        return lines;
+    }
+
+    /* ---------------------------------------------------------------- rendering */
+
+    /** the segments of this text as it is, no wrapping, `end_with` added as a last segment when not empty */
+    def render_segments(end_with: string) : list<segment> {
+        result := new list<segment>();
+        plain_text := plain();
+        if(spans.size() == 0) {
+            if(whole != null && !whole!!.is_null()) { result.add(new segment(plain_text, whole)); }
+            else { result.add(new segment(plain_text)); }
+            if(end_with.size() > 0) { result.add(new segment(end_with)); }
+            return result;
+        }
+        n : _int64 = sizeof(points);
+        count : _int64 = spans.size();
+        // boundaries: offset, leaving (0 enter / 1 leave), span index (0 = the whole); stable sort by offset then leaving
+        total : _int64 = 2 + count * 2;
+        offsets := new _int64[total];
+        leaving := new _int64[total];
+        ids := new _int64[total];
+        offsets[0] = 0; leaving[0] = 0; ids[0] = 0;
+        for(i : _int64 = 0; i < count; i++) {
+            offsets[1 + i] = spans.at(i).start; leaving[1 + i] = 0; ids[1 + i] = i + 1;
+            offsets[1 + count + i] = spans.at(i).end; leaving[1 + count + i] = 1; ids[1 + count + i] = i + 1;
+        }
+        offsets[total - 1] = n; leaving[total - 1] = 1; ids[total - 1] = 0;
+        for(i : _int64 = 1; i < total; i++) {
+            o : _int64 = offsets[i]; l : _int64 = leaving[i]; d : _int64 = ids[i];
+            j : _int64 = i - 1;
+            while(j >= 0 && (offsets[j] > o || (offsets[j] == o && leaving[j] > l))) {
+                offsets[j + 1] = offsets[j]; leaving[j + 1] = leaving[j]; ids[j + 1] = ids[j];
+                j--;
+            }
+            offsets[j + 1] = o; leaving[j + 1] = l; ids[j + 1] = d;
+        }
+        active := new list<_int64>();
+        for(i : _int64 = 0; i < total - 1; i++) {
+            if(leaving[i] == 1) { active.remove(ids[i]); } else { active.add(ids[i]); }
+            next_offset : _int64 = offsets[i + 1];
+            if(next_offset > offsets[i]) {
+                result.add(new segment(code_points.to_string(points, offsets[i], next_offset), current_style(active)));
+            }
+        }
+        if(end_with.size() > 0) { result.add(new segment(end_with)); }
+        return result;
+    }
+
+    /** the styles of the active spans (lowest id first, 0 the whole) combined */
+    private def current_style(active: list<_int64>) : style {
+        sorted := new list<_int64>();
+        foreach(id in active) { sorted.add(id); }
+        sorted.sort({ a, b -> (decimal) a - b });
+        result : style = terminal#style.none();
+        foreach(id in sorted) {
+            if(id == 0) { result = result.combine(whole); }
+            else { result = result.combine(spans.at(id - 1).look); }
+        }
+        return result;
+    }
+
+    override def render(options: render_options) : list<segment> {
+        wrap_justify : string = justify;
+        if(wrap_justify.size() == 0) { wrap_justify = options.justify; }
+        if(wrap_justify.size() == 0) { wrap_justify = "default"; }
+        wrap_overflow : string = overflow;
+        if(wrap_overflow.size() == 0) { wrap_overflow = options.overflow; }
+        if(wrap_overflow.size() == 0) { wrap_overflow = "fold"; }
+        tab : _int64 = tab_size;
+        if(tab < 0) { tab = 8; }
+        never : bool = options.no_wrap;
+        if(no_wrap == 1) { never = true; }
+        if(no_wrap == 0) { never = false; }
+        lines := wrap(options.max_width, wrap_justify, wrap_overflow, tab, never);
+        all := new text("\n").join(lines);
+        return all.render_segments(end);
+    }
+
+    override def measure(options: render_options) : measurement {
+        max_text_width : _int64 = 0;
+        foreach(line in split("\n", false, false)) {
+            w : _int64 = line.cell_len();
+            if(w > max_text_width) { max_text_width = w; }
+        }
+        min_text_width : _int64 = 0;
+        any_word : bool = false;
+        n : _int64 = sizeof(points);
+        i : _int64 = 0;
+        while(i < n) {
+            while(i < n && code_points.is_space(points[i])) { i++; }
+            start : _int64 = i;
+            while(i < n && !code_points.is_space(points[i])) { i++; }
+            if(i > start) {
+                any_word = true;
+                w : _int64 = cells.cell_len(code_points.slice(points, start, i));
+                if(w > min_text_width) { min_text_width = w; }
+            }
+        }
+        if(!any_word) { min_text_width = max_text_width; }
+        return new measurement(min_text_width, max_text_width);
+    }
+
+    /** the text rendered at the terminal's width, every line ending with "\n" */
+    def render() : string {
+        return terminal.render(self);
+    }
+
+    /** the text printed */
+    def print() {
+        terminal.print(self);
+    }
+}
+
+/**
+ * Lines of text after wrapping, justified to a width: left pads, centre and right move the words, full spreads the
+ * spaces (rich's Lines.justify). Everything is static.
+ */
+class text_lines {
+    /** every line of `lines` justified by `how` to `width`, too-long lines handled by `overflow_how` */
+    static def justify(lines: list<text>, width: _int64, how: string, overflow_how: string) {
+        if(how == "left") {
+            foreach(line in lines) { line.truncate(width, overflow_how, true); }
+        } else if(how == "center") {
+            foreach(line in lines) {
+                line.rstrip();
+                line.truncate(width, overflow_how, false);
+                line.pad_left((width - line.cell_len()) / 2);
+                line.pad_right(width - line.cell_len());
+            }
+        } else if(how == "right") {
+            foreach(line in lines) {
+                line.rstrip();
+                line.truncate(width, overflow_how, false);
+                line.pad_left(width - line.cell_len());
+            }
+        } else if(how == "full") {
+            for(line_index : _int64 = 0; line_index < lines.size() - 1; line_index++) {
+                line := lines.at(line_index);
+                words := line.split(" ", false, false);
+                words_size : _int64 = 0;
+                foreach(word in words) { words_size += word.cell_len(); }
+                num_spaces : _int64 = words.size() - 1;
+                if(num_spaces < 0) { num_spaces = 0; }
+                spaces := new _int64[num_spaces];
+                for(i : _int64 = 0; i < num_spaces; i++) { spaces[i] = 1; }
+                index : _int64 = 0;
+                if(num_spaces > 0) {
+                    while(words_size + num_spaces < width) {
+                        spaces[num_spaces - index - 1] += 1;
+                        num_spaces++;
+                        index = (index + 1) % sizeof(spaces);
+                    }
+                }
+                tokens := new list<text>();
+                for(i : _int64 = 0; i < words.size(); i++) {
+                    word := words.at(i);
+                    tokens.add(word);
+                    if(i < sizeof(spaces)) {
+                        next_word := words.at(i + 1);
+                        look := word.style_at(-1);
+                        next_look := next_word.style_at(0);
+                        space_look : style? = line.whole;
+                        if(look.same(next_look)) { space_look = look; }
+                        tokens.add(new text(code_points.spaces(spaces[i]), space_look));
+                    }
+                }
+                lines.put(line_index, new text().join(tokens));
+            }
+        }
+    }
+}

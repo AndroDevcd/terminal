@@ -1,0 +1,179 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * A terminal colour: one of the 16 standard colours, one of the 256 of the palette, or a true colour from red,
+ * green and blue. It knows the number that goes into an ANSI escape sequence for it.
+ *
+ *     color.named("red")              the standard red (number 1)
+ *     color.named("grey23")           palette colour 237 (rich's names, see color_names)
+ *     color.of(237)                   the same by number
+ *     color.rgb(249, 38, 114)         true colour
+ *     color.parse("#ff8800")          also "rgb(255,136,0)", "color(123)", "default" or a name
+ *     c.ansi_codes(true)              "31", "38;5;237" or "38;2;249;38;114" (false: the background form)
+ *
+ * A colour is a value: nothing changes one after it is made. Throws illegal_argument_exception for a text that is
+ * not a colour. Python's rich has Color, Go's lipgloss has ANSIColor / Color, Java has nothing in the standard library.
+ */
+class color {
+    /** kind: the terminal's default colour (ANSI 39 / 49) */
+    static const default_kind : _int64 = 0;
+    /** kind: one of the 16 standard colours */
+    static const standard : _int64 = 1;
+    /** kind: one of the 256 palette colours */
+    static const eight_bit : _int64 = 2;
+    /** kind: red, green and blue */
+    static const truecolor : _int64 = 3;
+
+    /** which of the four kinds this colour is */
+    kind : _int64 = standard;
+    /** the number for the standard (0..15) and palette (0..255) kinds */
+    number : _int64 = 0;
+    /** the components of a true colour (0..255) */
+    red : _int64 = 0;
+    green : _int64 = 0;
+    blue : _int64 = 0;
+
+    private static names_list : string[]? = null;
+    private static numbers_list : _int64[]? = null;
+
+    /** the terminal's default colour */
+    static def default_color() : color {
+        made := new color();
+        made.kind = default_kind;
+        return made;
+    }
+
+    /** the colour with the palette number `number` (0..15 are the standard colours, 16..255 the rest of the palette) */
+    static def of(number: _int64) : color {
+        if(number < 0 || number > 255) {
+            throw new illegal_argument_exception("color: the number must be 0..255, not " + io_strings.int_to_string(number));
+        }
+        made := new color();
+        made.number = number;
+        if(number < 16) { made.kind = standard; } else { made.kind = eight_bit; }
+        return made;
+    }
+
+    /** a true colour from its components, each 0..255 */
+    static def rgb(red: _int64, green: _int64, blue: _int64) : color {
+        if(red < 0 || red > 255 || green < 0 || green > 255 || blue < 0 || blue > 255) {
+            throw new illegal_argument_exception("color: the components must be 0..255");
+        }
+        made := new color();
+        made.kind = truecolor;
+        made.red = red;
+        made.green = green;
+        made.blue = blue;
+        return made;
+    }
+
+    /** the number of the colour called `name` in rich's table, or -1 */
+    static def number_of(name: string) : _int64 {
+        if(names_list == null) {
+            names_list = color_names.names();
+            numbers_list = color_names.numbers();
+        }
+        all : string[] = names_list!!;
+        for(i : _int64 = 0; i < sizeof(all); i++) {
+            if(all[i] == name) { return numbers_list!![i]; }
+        }
+        return -1;
+    }
+
+    /** the colour called `name` ("red", "bright_blue", "grey23", ...). Throws illegal_argument_exception for an unknown name. */
+    static def named(name: string) : color {
+        number : _int64 = number_of(io_strings.to_lower(io_strings.trim(name)));
+        if(number < 0) {
+            throw new illegal_argument_exception("color: \"" + name + "\" is not a colour");
+        }
+        return of(number);
+    }
+
+    /** a colour from its text: a name, "default", "#rrggbb", "color(n)" or "rgb(r,g,b)". Throws illegal_argument_exception otherwise. */
+    static def parse(text: string) : color {
+        lower := io_strings.to_lower(io_strings.trim(text));
+        if(lower == "default") { return default_color(); }
+        number : _int64 = number_of(lower);
+        if(number >= 0) { return of(number); }
+        if(io_strings.starts_with(lower, "#") && sizeof(lower.data) == 7) {
+            hex := io_strings.slice_from(lower, 1);
+            value : _int64 = 0;
+            for(i : _int64 = 0; i < 6; i++) {
+                digit : _int64 = character.digit_value(hex.data[i], 16);
+                if(digit < 0) { throw new illegal_argument_exception("color: \"" + text + "\" is not a colour"); }
+                value = value * 16 + digit;
+            }
+            return rgb(value / 65536, (value / 256) % 256, value % 256);
+        }
+        if(io_strings.starts_with(lower, "color(") && io_strings.ends_with(lower, ")")) {
+            inner := io_strings.slice(lower, 6, sizeof(lower.data) - 1);
+            if(!io_strings.is_int(inner)) { throw new illegal_argument_exception("color: \"" + text + "\" is not a colour"); }
+            n : _int64 = io_strings.parse_number(inner);
+            if(n > 255) { throw new illegal_argument_exception("color: the number must be <= 255 in \"" + text + "\""); }
+            return of(n);
+        }
+        if(io_strings.starts_with(lower, "rgb(") && io_strings.ends_with(lower, ")")) {
+            inner := io_strings.slice(lower, 4, sizeof(lower.data) - 1);
+            parts := io_strings.split(inner, ',');
+            if(parts.size() != 3) { throw new illegal_argument_exception("color: expected three components in \"" + text + "\""); }
+            values := new _int64[3];
+            for(i : _int64 = 0; i < 3; i++) {
+                part := io_strings.trim(parts.at(i));
+                if(!io_strings.is_int(part)) { throw new illegal_argument_exception("color: \"" + text + "\" is not a colour"); }
+                values[i] = io_strings.parse_number(part);
+                if(values[i] > 255) { throw new illegal_argument_exception("color: the components must be <= 255 in \"" + text + "\""); }
+            }
+            return rgb(values[0], values[1], values[2]);
+        }
+        throw new illegal_argument_exception("color: \"" + text + "\" is not a colour");
+    }
+
+    /** the numbers of the ANSI sequence that selects this colour, for the text (`foreground`) or the background */
+    def ansi_codes(foreground: bool) : string {
+        if(kind == default_kind) {
+            if(foreground) { return "39"; }
+            return "49";
+        }
+        if(kind == standard) {
+            if(number < 8) {
+                if(foreground) { return io_strings.int_to_string(30 + number); }
+                return io_strings.int_to_string(40 + number);
+            }
+            if(foreground) { return io_strings.int_to_string(82 + number); }
+            return io_strings.int_to_string(92 + number);
+        }
+        if(kind == eight_bit) {
+            if(foreground) { return "38;5;" + io_strings.int_to_string(number); }
+            return "48;5;" + io_strings.int_to_string(number);
+        }
+        lead : string = "38;2;";
+        if(!foreground) { lead = "48;2;"; }
+        return lead + io_strings.int_to_string(red) + ";" + io_strings.int_to_string(green) + ";" + io_strings.int_to_string(blue);
+    }
+
+    /** the red, green and blue of this colour as a true colour (the palette colours through rich's palette table) */
+    def to_rgb() : color {
+        if(kind == truecolor) { return self; }
+        if(kind == default_kind) { return rgb(0, 0, 0); }
+        return color_palette.of(number);
+    }
+
+    /** true when `other` is the same colour */
+    def same(other: color?) : bool {
+        if(other == null) { return false; }
+        o : color = other!!;
+        return kind == o.kind && number == o.number && red == o.red && green == o.green && blue == o.blue;
+    }
+
+    /** a colour between this one (0) and `other` (1) at `cross_fade` */
+    def blend(other: color, cross_fade: decimal) : color {
+        a := to_rgb();
+        b := other.to_rgb();
+        r : _int64 = a.red + (b.red - a.red) * cross_fade;
+        g : _int64 = a.green + (b.green - a.green) * cross_fade;
+        bl : _int64 = a.blue + (b.blue - a.blue) * cross_fade;
+        return rgb(r, g, bl);
+    }
+}

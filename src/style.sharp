@@ -1,0 +1,382 @@
+mod terminal;
+
+import ( std.io, std.io.console )
+
+/**
+ * How text looks: a colour, a background colour, and attributes - bold, dim, italic, underline, blink, reverse,
+ * conceal, strike (and the rare ones: underline2, frame, encircle, overline). An attribute is on, off, or not
+ * said; "not said" lets a style laid over another leave it alone.
+ *
+ *     style.of().red().bold()                       red and bold
+ *     style.of().color("grey23").on("blue")         a palette colour on a blue background
+ *     style.parse("bold red on black")              rich's words: colours, "on <colour>", "not bold"
+ *     s.render("text")                              "\e[1;31mtext\e[0m" - or just "text" while colours are off
+ *     s.combine(other)                              `other` laid over `s`: what it says wins, the rest stays
+ *
+ * A style is a value: every setting gives a NEW style and leaves the old one as it was, so a style kept in a text
+ * or a table cannot change under it. The ANSI codes are written only while std.io.console `ansi` is enabled; the
+ * class terminal switches it off when the output is not a terminal, when NO_COLOR is set, or when told plain().
+ * The words and the order of the codes are rich's (rich/style.py), so the same style renders to the same bytes.
+ * Python's rich has Style, Go's lipgloss has Style, Java's JLine has AttributedStyle.
+ */
+class style {
+    static const bold_bit : _int64 = 1;
+    static const dim_bit : _int64 = 2;
+    static const italic_bit : _int64 = 4;
+    static const underline_bit : _int64 = 8;
+    static const blink_bit : _int64 = 16;
+    static const blink2_bit : _int64 = 32;
+    static const reverse_bit : _int64 = 64;
+    static const conceal_bit : _int64 = 128;
+    static const strike_bit : _int64 = 256;
+    static const underline2_bit : _int64 = 512;
+    static const frame_bit : _int64 = 1024;
+    static const encircle_bit : _int64 = 2048;
+    static const overline_bit : _int64 = 4096;
+
+    /** the text colour, or null for "not said" */
+    foreground : color? = null;
+    /** the background colour, or null for "not said" */
+    background : color? = null;
+    /** the attributes that are on, as bits */
+    attributes : _int64 = 0;
+    /** the attributes that are said at all (on or off), as bits */
+    set_attributes : _int64 = 0;
+    /** a link the text points at (OSC 8), or "" */
+    link : string = "";
+
+    private static empty : style? = null;
+
+    /** a style that says nothing */
+    static def of() : style {
+        return new style();
+    }
+
+    /** the one style that says nothing, shared */
+    static def none() : style {
+        if(empty == null) { empty = new style(); }
+        return empty!!;
+    }
+
+    /** a style with only a text colour */
+    static def of_color(c: color) : style {
+        made := new style();
+        made.foreground = c;
+        return made;
+    }
+
+    /** a style with only a background colour */
+    static def of_background(c: color) : style {
+        made := new style();
+        made.background = c;
+        return made;
+    }
+
+    /** an exact copy */
+    def copy() : style {
+        made := new style();
+        made.foreground = foreground;
+        made.background = background;
+        made.attributes = attributes;
+        made.set_attributes = set_attributes;
+        made.link = link;
+        return made;
+    }
+
+    /** true when the style says nothing at all */
+    def is_null() : bool {
+        return set_attributes == 0 && foreground == null && background == null && link.size() == 0;
+    }
+
+    private def with_bit(bit: _int64, on: bool) : style {
+        made := copy();
+        made.set_attributes = made.set_attributes | bit;
+        if(on) { made.attributes = made.attributes | bit; } else { made.attributes = made.attributes - (made.attributes & bit); }
+        return made;
+    }
+
+    /** is the attribute `bit` on? (false also when it is not said) */
+    def has(bit: _int64) : bool {
+        return (attributes & set_attributes & bit) != 0;
+    }
+
+    /** is the attribute `bit` said (on or off)? */
+    def says(bit: _int64) : bool {
+        return (set_attributes & bit) != 0;
+    }
+
+    /** a new style with bold on */
+    def bold() : style { return with_bit(bold_bit, true); }
+    /** a new style with bold said on or off */
+    def bold(on: bool) : style { return with_bit(bold_bit, on); }
+    /** a new style with dim on */
+    def dim() : style { return with_bit(dim_bit, true); }
+    def dim(on: bool) : style { return with_bit(dim_bit, on); }
+    /** a new style with italic on */
+    def italic() : style { return with_bit(italic_bit, true); }
+    def italic(on: bool) : style { return with_bit(italic_bit, on); }
+    /** a new style with underline on */
+    def underline() : style { return with_bit(underline_bit, true); }
+    def underline(on: bool) : style { return with_bit(underline_bit, on); }
+    /** a new style with blink on */
+    def blink() : style { return with_bit(blink_bit, true); }
+    def blink(on: bool) : style { return with_bit(blink_bit, on); }
+    /** a new style with fast blink on */
+    def blink2(on: bool) : style { return with_bit(blink2_bit, on); }
+    /** a new style with reverse (swapped colours) on */
+    def reverse() : style { return with_bit(reverse_bit, true); }
+    def reverse(on: bool) : style { return with_bit(reverse_bit, on); }
+    /** a new style with conceal on */
+    def conceal(on: bool) : style { return with_bit(conceal_bit, on); }
+    /** a new style with strike-through on */
+    def strike() : style { return with_bit(strike_bit, true); }
+    def strike(on: bool) : style { return with_bit(strike_bit, on); }
+    /** a new style with double underline said on or off */
+    def underline2(on: bool) : style { return with_bit(underline2_bit, on); }
+    def frame(on: bool) : style { return with_bit(frame_bit, on); }
+    def encircle(on: bool) : style { return with_bit(encircle_bit, on); }
+    def overline(on: bool) : style { return with_bit(overline_bit, on); }
+
+    /** a new style with the text colour `c` */
+    def color(c: color) : style {
+        made := copy();
+        made.foreground = c;
+        return made;
+    }
+
+    /** a new style with the text colour called `name` (rich's names, "#rrggbb", "rgb(r,g,b)", "color(n)") */
+    def color(name: string) : style {
+        return color(terminal#color.parse(name));
+    }
+
+    /** a new style with the background colour `c` */
+    def on(c: color) : style {
+        made := copy();
+        made.background = c;
+        return made;
+    }
+
+    /** a new style with the background colour called `name` */
+    def on(name: string) : style {
+        return on(terminal#color.parse(name));
+    }
+
+    /** a new style that links to `url` */
+    def link_to(url: string) : style {
+        made := copy();
+        made.link = url;
+        return made;
+    }
+
+    /* the sixteen colours by name */
+    def black() : style { return color(terminal#color.of(0)); }
+    def red() : style { return color(terminal#color.of(1)); }
+    def green() : style { return color(terminal#color.of(2)); }
+    def yellow() : style { return color(terminal#color.of(3)); }
+    def blue() : style { return color(terminal#color.of(4)); }
+    def magenta() : style { return color(terminal#color.of(5)); }
+    def cyan() : style { return color(terminal#color.of(6)); }
+    def white() : style { return color(terminal#color.of(7)); }
+    def bright_black() : style { return color(terminal#color.of(8)); }
+    def bright_red() : style { return color(terminal#color.of(9)); }
+    def bright_green() : style { return color(terminal#color.of(10)); }
+    def bright_yellow() : style { return color(terminal#color.of(11)); }
+    def bright_blue() : style { return color(terminal#color.of(12)); }
+    def bright_magenta() : style { return color(terminal#color.of(13)); }
+    def bright_cyan() : style { return color(terminal#color.of(14)); }
+    def bright_white() : style { return color(terminal#color.of(15)); }
+    /** a new style with a 256-palette text colour */
+    def color256(number: _int64) : style { return color(terminal#color.of(number)); }
+    /** a new style with a true text colour */
+    def rgb(red: _int64, green: _int64, blue: _int64) : style { return color(terminal#color.rgb(red, green, blue)); }
+
+    /** this style with `other` laid over it: what `other` says wins, what it does not say stays (rich's Style + Style) */
+    def combine(other: style?) : style {
+        if(other == null || other!!.is_null()) { return self; }
+        o : style = other!!;
+        if(is_null()) { return o; }
+        made := new style();
+        made.foreground = foreground;
+        if(o.foreground != null) { made.foreground = o.foreground; }
+        made.background = background;
+        if(o.background != null) { made.background = o.background; }
+        made.attributes = (attributes - (attributes & o.set_attributes)) | (o.attributes & o.set_attributes);
+        made.set_attributes = set_attributes | o.set_attributes;
+        made.link = link;
+        if(o.link.size() > 0) { made.link = o.link; }
+        return made;
+    }
+
+    /** a style with only this style's background */
+    def background_style() : style {
+        made := new style();
+        made.background = background;
+        return made;
+    }
+
+    /** this style without its colours */
+    def without_color() : style {
+        made := copy();
+        made.foreground = null;
+        made.background = null;
+        return made;
+    }
+
+    /** true when `other` renders the same way */
+    def same(other: style?) : bool {
+        if(other == null) { return false; }
+        o : style = other!!;
+        if(attributes != o.attributes || set_attributes != o.set_attributes || link != o.link) { return false; }
+        if((foreground == null) != (o.foreground == null)) { return false; }
+        if(foreground != null && !foreground!!.same(o.foreground)) { return false; }
+        if((background == null) != (o.background == null)) { return false; }
+        if(background != null && !background!!.same(o.background)) { return false; }
+        return true;
+    }
+
+    /** the numbers of the SGR sequence for this style, separated by ';' ("1;31;40" for bold red on black); "" for nothing */
+    def ansi_codes() : string {
+        parts := new list<string>();
+        on : _int64 = attributes & set_attributes;
+        if((on & bold_bit) != 0) { parts.add("1"); }
+        if((on & dim_bit) != 0) { parts.add("2"); }
+        if((on & italic_bit) != 0) { parts.add("3"); }
+        if((on & underline_bit) != 0) { parts.add("4"); }
+        if((on & blink_bit) != 0) { parts.add("5"); }
+        if((on & blink2_bit) != 0) { parts.add("6"); }
+        if((on & reverse_bit) != 0) { parts.add("7"); }
+        if((on & conceal_bit) != 0) { parts.add("8"); }
+        if((on & strike_bit) != 0) { parts.add("9"); }
+        if((on & underline2_bit) != 0) { parts.add("21"); }
+        if((on & frame_bit) != 0) { parts.add("51"); }
+        if((on & encircle_bit) != 0) { parts.add("52"); }
+        if((on & overline_bit) != 0) { parts.add("53"); }
+        if(foreground != null) { parts.add(foreground!!.ansi_codes(true)); }
+        if(background != null) { parts.add(background!!.ansi_codes(false)); }
+        return io_strings.join(parts, ";");
+    }
+
+    /** `text` between this style's codes and the reset code - or `text` alone when it is empty or colours are off */
+    def render(text: string) : string {
+        if(text.size() == 0 || !ansi.is_enabled()) { return text; }
+        codes := ansi_codes();
+        rendered : string = text;
+        if(codes.size() > 0) {
+            rendered = io_strings.from_char(27) + "[" + codes + "m" + text + io_strings.from_char(27) + "[0m";
+        }
+        if(link.size() > 0) {
+            esc := io_strings.from_char(27);
+            rendered = esc + "]8;;" + link + esc + "\\" + rendered + esc + "]8;;" + esc + "\\";
+        }
+        return rendered;
+    }
+
+    /** the words of this style, the way parse() reads them ("bold red on black", "not bold", "none") */
+    def to_words() : string {
+        parts := new list<string>();
+        add_word(parts, bold_bit, "bold");
+        add_word(parts, dim_bit, "dim");
+        add_word(parts, italic_bit, "italic");
+        add_word(parts, underline_bit, "underline");
+        add_word(parts, blink_bit, "blink");
+        add_word(parts, blink2_bit, "blink2");
+        add_word(parts, reverse_bit, "reverse");
+        add_word(parts, conceal_bit, "conceal");
+        add_word(parts, strike_bit, "strike");
+        add_word(parts, underline2_bit, "underline2");
+        add_word(parts, frame_bit, "frame");
+        add_word(parts, encircle_bit, "encircle");
+        add_word(parts, overline_bit, "overline");
+        if(foreground != null) { parts.add(color_word(foreground!!)); }
+        if(background != null) { parts.add("on"); parts.add(color_word(background!!)); }
+        if(link.size() > 0) { parts.add("link"); parts.add(link); }
+        if(parts.size() == 0) { return "none"; }
+        return io_strings.join(parts, " ");
+    }
+
+    private def add_word(parts: list<string>, bit: _int64, word: string) {
+        if((set_attributes & bit) == 0) { return; }
+        if((attributes & bit) != 0) { parts.add(word); } else { parts.add("not " + word); }
+    }
+
+    private static def color_word(c: color) : string {
+        if(c.kind == terminal#color.default_kind) { return "default"; }
+        if(c.kind == terminal#color.truecolor) {
+            return "#" + io_strings.int_to_hex(c.red, 2) + io_strings.int_to_hex(c.green, 2) + io_strings.int_to_hex(c.blue, 2);
+        }
+        names := color_names.names();
+        numbers := color_names.numbers();
+        for(i : _int64 = 0; i < sizeof(numbers); i++) {
+            if(numbers[i] == c.number) { return names[i]; }
+        }
+        return "color(" + io_strings.int_to_string(c.number) + ")";
+    }
+
+    private static def attribute_bit(word: string) : _int64 {
+        when(word) {
+            "bold", "b" -> { return bold_bit; }
+            "dim", "d" -> { return dim_bit; }
+            "italic", "i" -> { return italic_bit; }
+            "underline", "u" -> { return underline_bit; }
+            "blink" -> { return blink_bit; }
+            "blink2" -> { return blink2_bit; }
+            "reverse", "r" -> { return reverse_bit; }
+            "conceal", "c" -> { return conceal_bit; }
+            "strike", "s" -> { return strike_bit; }
+            "underline2", "uu" -> { return underline2_bit; }
+            "frame" -> { return frame_bit; }
+            "encircle" -> { return encircle_bit; }
+            "overline", "o" -> { return overline_bit; }
+        }
+        return 0;
+    }
+
+    /**
+     * A style from rich's words: attributes ("bold", "italic", "not dim", also the short "b", "i", "u"), a colour by
+     * name or as "#rrggbb" / "rgb(r,g,b)" / "color(n)", "on <colour>" for the background, "link <url>". "" and "none"
+     * give a style that says nothing. Throws illegal_argument_exception for words that are not a style.
+     */
+    static def parse(definition: string) : style {
+        trimmed := io_strings.trim(definition);
+        if(trimmed.size() == 0 || trimmed == "none") { return none(); }
+        words := trimmed.split_whitespace();
+        made := new style();
+        count : _int64 = sizeof(words);
+        i : _int64 = 0;
+        while(i < count) {
+            word := io_strings.to_lower(words[i]);
+            i++;
+            if(word == "on") {
+                if(i >= count) { throw new illegal_argument_exception("style: a colour is expected after 'on'"); }
+                made.background = color.parse(words[i]);
+                i++;
+            } else if(word == "not") {
+                if(i >= count) { throw new illegal_argument_exception("style: an attribute is expected after 'not'"); }
+                bit : _int64 = attribute_bit(io_strings.to_lower(words[i]));
+                if(bit == 0) { throw new illegal_argument_exception("style: expected an attribute after 'not', found \"" + words[i] + "\""); }
+                i++;
+                made.set_attributes = made.set_attributes | bit;
+                made.attributes = made.attributes - (made.attributes & bit);
+            } else if(word == "link") {
+                if(i >= count) { throw new illegal_argument_exception("style: a URL is expected after 'link'"); }
+                made.link = words[i];
+                i++;
+            } else {
+                bit : _int64 = attribute_bit(word);
+                if(bit != 0) {
+                    made.set_attributes = made.set_attributes | bit;
+                    made.attributes = made.attributes | bit;
+                } else {
+                    made.foreground = color.parse(word);
+                }
+            }
+        }
+        return made;
+    }
+
+    /** `definition` parsed, or the style that says nothing for null */
+    static def of_words(definition: string?) : style {
+        if(definition == null) { return none(); }
+        return parse(definition!!);
+    }
+}

@@ -1,0 +1,537 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * What a renderer is told: how wide the output may be, how text is justified and what happens to a line that
+ * is too long, the height when one is fixed, and whether only ASCII may be used. Every setting gives a changed
+ * copy; the original is left alone (rich's ConsoleOptions).
+ *
+ *     options := render_options.of(80);
+ *     narrower := options.update_width(40);
+ *     options.with_justify("center")
+ *
+ * justify is "" (not said), "default", "left", "center", "right" or "full"; overflow is "" (not said), "fold",
+ * "crop", "ellipsis" or "ignore"; height is -1 when nothing fixes it.
+ */
+class render_options {
+    /** the widest a line may be */
+    max_width : _int64 = 80;
+    /** the least width the content should fill */
+    min_width : _int64 = 80;
+    /** the terminal's height in lines */
+    size_height : _int64 = 25;
+    /** the tallest the output may be */
+    max_height : _int64 = 25;
+    /** a fixed height, or -1 */
+    height : _int64 = -1;
+    /** "", "default", "left", "center", "right" or "full" */
+    justify : string = "";
+    /** "", "fold", "crop", "ellipsis" or "ignore" */
+    overflow : string = "";
+    /** true when text may not be wrapped */
+    no_wrap : bool = false;
+    /** true when only ASCII box characters may be used */
+    ascii_only : bool = false;
+    /** true on the old Windows console, which cannot draw some box characters */
+    legacy_windows : bool = false;
+
+    /** options for a width of `width` cells */
+    static def of(width: _int64) : render_options {
+        made := new render_options();
+        made.max_width = width;
+        made.min_width = width;
+        return made;
+    }
+
+    /** an exact copy */
+    def copy() : render_options {
+        made := new render_options();
+        made.max_width = max_width;
+        made.min_width = min_width;
+        made.size_height = size_height;
+        made.max_height = max_height;
+        made.height = height;
+        made.justify = justify;
+        made.overflow = overflow;
+        made.no_wrap = no_wrap;
+        made.ascii_only = ascii_only;
+        made.legacy_windows = legacy_windows;
+        return made;
+    }
+
+    /** a copy with min and max width both `width` (never below 0) */
+    def update_width(width: _int64) : render_options {
+        made := copy();
+        if(width < 0) { width = 0; }
+        made.max_width = width;
+        made.min_width = width;
+        return made;
+    }
+
+    /** a copy with another justify */
+    def with_justify(how: string) : render_options {
+        made := copy();
+        made.justify = how;
+        return made;
+    }
+
+    /** a copy with another overflow */
+    def with_overflow(how: string) : render_options {
+        made := copy();
+        made.overflow = how;
+        return made;
+    }
+
+    /** a copy with wrapping allowed or not */
+    def with_no_wrap(on: bool) : render_options {
+        made := copy();
+        made.no_wrap = on;
+        return made;
+    }
+
+    /** a copy with a fixed height (-1 for none); a height also sets max_height */
+    def with_height(lines: _int64) : render_options {
+        made := copy();
+        if(lines >= 0) { made.max_height = lines; made.height = lines; } else { made.height = -1; }
+        return made;
+    }
+
+    /** a copy with max_height and height both `lines` */
+    def update_height(lines: _int64) : render_options {
+        made := copy();
+        made.max_height = lines;
+        made.height = lines;
+        return made;
+    }
+
+    /** a copy without a fixed height */
+    def reset_height() : render_options {
+        made := copy();
+        made.height = -1;
+        return made;
+    }
+
+    /** a copy with width and height both fixed */
+    def update_dimensions(width: _int64, lines: _int64) : render_options {
+        made := update_width(width);
+        made.height = lines;
+        made.max_height = lines;
+        return made;
+    }
+}
+
+/**
+ * The least and the most cells something needs to render: the least is the widest word, the most the widest line
+ * (rich's Measurement). A table shares its width out with these.
+ */
+class measurement {
+    minimum : _int64 = 0;
+    maximum : _int64 = 0;
+
+    measurement(minimum: _int64, maximum: _int64) {
+        self->minimum = minimum;
+        self->maximum = maximum;
+    }
+
+    /** maximum - minimum */
+    def span() : _int64 {
+        return maximum - minimum;
+    }
+
+    /** a measurement with 0 <= minimum <= maximum */
+    def normalize() : measurement {
+        lower : _int64 = minimum;
+        if(lower < 0) { lower = 0; }
+        if(lower > maximum) { lower = maximum; }
+        if(lower < 0) { lower = 0; }
+        upper : _int64 = maximum;
+        if(upper < lower) { upper = lower; }
+        if(upper < 0) { upper = 0; }
+        return new measurement(lower, upper);
+    }
+
+    /** both at most `width` */
+    def with_maximum(width: _int64) : measurement {
+        lower : _int64 = minimum;
+        upper : _int64 = maximum;
+        if(lower > width) { lower = width; }
+        if(upper > width) { upper = width; }
+        return new measurement(lower, upper);
+    }
+
+    /** both at least `width` */
+    def with_minimum(width: _int64) : measurement {
+        if(width < 0) { width = 0; }
+        lower : _int64 = minimum;
+        upper : _int64 = maximum;
+        if(lower < width) { lower = width; }
+        if(upper < width) { upper = width; }
+        return new measurement(lower, upper);
+    }
+
+    /** kept between `min_width` and `max_width` (-1 for no bound) */
+    def clamp(min_width: _int64, max_width: _int64) : measurement {
+        result : measurement = self;
+        if(min_width >= 0) { result = result.with_minimum(min_width); }
+        if(max_width >= 0) { result = result.with_maximum(max_width); }
+        return result;
+    }
+
+    /** true when both numbers agree */
+    def same(other: measurement) : bool {
+        return minimum == other.minimum && maximum == other.maximum;
+    }
+
+    /** "(min, max)" */
+    def to_text() : string {
+        return "(" + io_strings.int_to_string(minimum) + ", " + io_strings.int_to_string(maximum) + ")";
+    }
+}
+
+/**
+ * Something that can be drawn on the terminal: it renders to segments (text with styles, line ends included) for
+ * given options, and it can say how wide it needs to be. Tables, panels, rules, trees, columns, progress bars and
+ * styled text are renderables; so is a cell of a table. rich's __rich_console__ / __rich_measure__.
+ */
+interface renderable {
+    /** the segments of this thing at `options`, with a "\n" segment at the end of every line */
+    def render(options: render_options) : list<segment>;
+
+    /** the least and the most width this thing wants at `options` */
+    def measure(options: render_options) : measurement;
+}
+
+/**
+ * The renderer: turns a renderable into segments, lines or the final string. This is the part of rich's Console
+ * that renders (render, render_lines, measure, print); printing itself is the class terminal.
+ *
+ *     lines := renderer.render_lines(thing, render_options.of(40), null, true, false);
+ *     text := renderer.to_string(thing, 60, "");
+ *
+ * Everything is static.
+ */
+class renderer {
+    /** the segments of `thing` at `options`; nothing when there is no width */
+    static def render(thing: renderable, options: render_options) : list<segment> {
+        if(options.max_width < 1) { return new list<segment>(); }
+        return thing.render(options);
+    }
+
+    /**
+     * The lines of `thing` at `options`, each exactly max_width cells wide when `pad` (shorter lines padded in `look`),
+     * cropped when longer; `look` is laid under every segment. A fixed height cuts or pads the number of lines.
+     */
+    static def render_lines(thing: renderable, options: render_options, look: style?, pad: bool, new_lines: bool) : list<list<segment> > {
+        rendered := render(thing, options);
+        if(look != null && !look!!.is_null()) {
+            rendered = segments.apply_style(rendered, look);
+        }
+        lines := segments.split_and_crop_lines(rendered, options.max_width, look, pad, new_lines);
+        if(options.height >= 0) {
+            while(lines.size() > options.height) { lines.remove_at(lines.size() - 1); }
+            while(lines.size() < options.height) {
+                blank := new list<segment>();
+                blank.add(new segment(code_points.spaces(options.max_width), look));
+                if(new_lines) { blank.add(segment.line()); }
+                lines.add(blank);
+            }
+        }
+        return lines;
+    }
+
+    /** the lines of `thing`, padded, without line ends */
+    static def render_lines(thing: renderable, options: render_options) : list<list<segment> > {
+        return render_lines(thing, options, null, true, false);
+    }
+
+    /** the measurement of `thing` at `options`, normalized and kept within the width (rich's Measurement.get) */
+    static def measure(thing: renderable, options: render_options) : measurement {
+        if(options.max_width < 1) { return new measurement(0, 0); }
+        found := thing.measure(options).normalize().with_maximum(options.max_width);
+        if(found.maximum < 1) { return new measurement(0, 0); }
+        return found.normalize();
+    }
+
+    /** a measurement that fits every one of `things` */
+    static def measure_all(things: list<renderable>, options: render_options) : measurement {
+        if(things.size() == 0) { return new measurement(0, 0); }
+        lower : _int64 = 0;
+        upper : _int64 = 0;
+        foreach(thing in things) {
+            m := measure(thing, options);
+            if(m.minimum > lower) { lower = m.minimum; }
+            if(m.maximum > upper) { upper = m.maximum; }
+        }
+        return new measurement(lower, upper);
+    }
+
+    /**
+     * What printing `thing` at `width` writes: rendered, justified when `justify` is "left", "center" or "right",
+     * every line cropped to `width` (rich's Console.print with crop).
+     */
+    static def to_string(thing: renderable, width: _int64, justify: string) : string {
+        return to_string(thing, width, width, justify);
+    }
+
+    /**
+     * What printing `thing` writes when it is rendered at `width` but the output is `crop_width` wide: every line
+     * cropped to `crop_width` (rich's Console.print(thing, width=...)).
+     */
+    static def to_string(thing: renderable, width: _int64, crop_width: _int64, justify: string) : string {
+        if(width > crop_width) { width = crop_width; }
+        options := render_options.of(width);
+        options.size_height = terminal.height();
+        options.max_height = options.size_height;
+        if(justify == "left" || justify == "center" || justify == "right") {
+            options.justify = justify;
+        }
+        target : renderable = thing;
+        if(justify == "left" || justify == "center" || justify == "right") {
+            target = new align(thing, justify);
+        }
+        rendered := render(target, options);
+        lines := segments.split_and_crop_lines(rendered, crop_width, null, false, true);
+        buf := new char_buffer(256);
+        foreach(line in lines) { buf.append(segments.to_string(line)); }
+        return buf.build();
+    }
+
+    /** what printing `thing` at `width` writes, no justification */
+    static def to_string(thing: renderable, width: _int64) : string {
+        return to_string(thing, width, "");
+    }
+}
+
+/**
+ * Several renderables one under the other (rich's Group).
+ */
+class group : renderable {
+    items : list<renderable> = new list<renderable>();
+    /** true: as wide as the widest item; false: the whole width */
+    fit : bool = true;
+
+    group() { }
+
+    group(items: list<renderable>) {
+        self->items = items;
+    }
+
+    /** one more item at the end */
+    def add(item: renderable) : self {
+        items.add(item);
+        return self;
+    }
+
+    override def render(options: render_options) : list<segment> {
+        result := new list<segment>();
+        inner := options.reset_height();
+        foreach(item in items) {
+            result.add_all(renderer.render(item, inner));
+        }
+        return result;
+    }
+
+    override def measure(options: render_options) : measurement {
+        if(fit) { return renderer.measure_all(items, options); }
+        return new measurement(options.max_width, options.max_width);
+    }
+}
+
+/**
+ * A renderable with a style laid under everything it renders (rich's Styled).
+ */
+class styled : renderable {
+    inner : renderable;
+    look : style?;
+
+    styled(inner: renderable, look: style?) {
+        self->inner = inner;
+        self->look = look;
+    }
+
+    override def render(options: render_options) : list<segment> {
+        return segments.apply_style(renderer.render(inner, options), look);
+    }
+
+    override def measure(options: render_options) : measurement {
+        return renderer.measure(inner, options);
+    }
+}
+
+/**
+ * A renderable held to at most `width` cells (rich's Constrain).
+ */
+class constrain : renderable {
+    inner : renderable;
+    /** the most cells, or -1 for no limit */
+    width : _int64 = -1;
+
+    constrain(inner: renderable, width: _int64) {
+        self->inner = inner;
+        self->width = width;
+    }
+
+    override def render(options: render_options) : list<segment> {
+        if(width < 0) { return renderer.render(inner, options); }
+        w : _int64 = width;
+        if(options.max_width < w) { w = options.max_width; }
+        return renderer.render(inner, options.update_width(w));
+    }
+
+    override def measure(options: render_options) : measurement {
+        if(width >= 0) { return renderer.measure(inner, options.update_width(width)); }
+        return renderer.measure(inner, options);
+    }
+}
+
+/**
+ * Space around a renderable: top, right, bottom and left, in cells and lines (rich's Padding). Written as CSS does
+ * it: one number for all sides, two for top/bottom and left/right, four for each side.
+ */
+class padding : renderable {
+    inner : renderable;
+    top : _int64 = 0;
+    right : _int64 = 0;
+    bottom : _int64 = 0;
+    left : _int64 = 0;
+    /** the style of the space */
+    look : style? = null;
+    /** true: as wide as the room allows; false: as wide as the content */
+    expand : bool = true;
+
+    padding(inner: renderable, top: _int64, right: _int64, bottom: _int64, left: _int64) {
+        self->inner = inner;
+        self->top = top;
+        self->right = right;
+        self->bottom = bottom;
+        self->left = left;
+    }
+
+    /** the four sides of a padding written with one, two or four numbers: an array top, right, bottom, left */
+    static def unpack(numbers: _int64[]) : _int64[] {
+        n : _int64 = sizeof(numbers);
+        if(n == 1) { return new _int64[] { numbers[0], numbers[0], numbers[0], numbers[0] }; }
+        if(n == 2) { return new _int64[] { numbers[0], numbers[1], numbers[0], numbers[1] }; }
+        if(n == 4) { return new _int64[] { numbers[0], numbers[1], numbers[2], numbers[3] }; }
+        throw new illegal_argument_exception("padding: 1, 2 or 4 numbers are needed, not " + io_strings.int_to_string(n));
+    }
+
+    override def render(options: render_options) : list<segment> {
+        width : _int64 = options.max_width;
+        if(!expand) {
+            width = renderer.measure(inner, options).maximum + left + right;
+            if(width > options.max_width) { width = options.max_width; }
+        }
+        inner_options := options.update_width(width - left - right);
+        if(inner_options.height >= 0) {
+            inner_options = inner_options.update_height(inner_options.height - top - bottom);
+        }
+        lines := renderer.render_lines(inner, inner_options, look, true, false);
+        result := new list<segment>();
+        for(i : _int64 = 0; i < top; i++) { result.add(new segment(code_points.spaces(width) + "\n", look)); }
+        foreach(line in lines) {
+            if(left > 0) { result.add(new segment(code_points.spaces(left), look)); }
+            result.add_all(line);
+            if(right > 0) { result.add(new segment(code_points.spaces(right), look)); }
+            result.add(segment.line());
+        }
+        for(i : _int64 = 0; i < bottom; i++) { result.add(new segment(code_points.spaces(width) + "\n", look)); }
+        return result;
+    }
+
+    override def measure(options: render_options) : measurement {
+        max_width : _int64 = options.max_width;
+        extra : _int64 = left + right;
+        if(max_width - extra < 1) { return new measurement(max_width, max_width); }
+        m := renderer.measure(inner, options);
+        return new measurement(m.minimum + extra, m.maximum + extra).with_maximum(max_width);
+    }
+}
+
+/**
+ * A renderable moved left, to the centre or right inside the width, and up, to the middle or down inside a
+ * height (rich's Align).
+ */
+class align : renderable {
+    inner : renderable;
+    /** "left", "center" or "right" */
+    how : string = "left";
+    /** "", "top", "middle" or "bottom" */
+    vertical : string = "";
+    /** the style of the added space */
+    look : style? = null;
+    /** pad the right with spaces */
+    pad : bool = true;
+    /** hold the content to this width, or -1 */
+    width : _int64 = -1;
+    /** the height to fill, or -1 */
+    height : _int64 = -1;
+
+    align(inner: renderable, how: string) {
+        if(how != "left" && how != "center" && how != "right") {
+            throw new illegal_argument_exception("align: expected \"left\", \"center\" or \"right\", not \"" + how + "\"");
+        }
+        self->inner = inner;
+        self->how = how;
+    }
+
+    override def render(options: render_options) : list<segment> {
+        measured : _int64 = renderer.measure(inner, options).maximum;
+        limit : _int64 = measured;
+        if(width >= 0 && width < limit) { limit = width; }
+        rendered := renderer.render(new constrain(inner, limit), options.reset_height());
+        lines := segments.split_lines(rendered);
+        shape := segments.get_shape(lines);
+        content_width : _int64 = shape[0];
+        content_height : _int64 = shape[1];
+        lines = segments.set_shape(lines, content_width, content_height, null, false);
+        excess : _int64 = options.max_width - content_width;
+        body := new list<segment>();
+        foreach(line in lines) {
+            if(excess <= 0) {
+                body.add_all(line);
+            } else if(how == "left") {
+                body.add_all(line);
+                if(pad) { body.add(new segment(code_points.spaces(excess), look)); }
+            } else if(how == "center") {
+                left_space : _int64 = excess / 2;
+                if(left_space > 0) { body.add(new segment(code_points.spaces(left_space), look)); }
+                body.add_all(line);
+                if(pad) { body.add(new segment(code_points.spaces(excess - left_space), look)); }
+            } else {
+                body.add(new segment(code_points.spaces(excess), look));
+                body.add_all(line);
+            }
+            body.add(segment.line());
+        }
+        blank_width : _int64 = options.max_width;
+        if(width >= 0) { blank_width = width; }
+        vertical_height : _int64 = height;
+        if(vertical_height < 0) { vertical_height = options.height; }
+        result := new list<segment>();
+        if(vertical.size() > 0 && vertical_height >= 0) {
+            top_space : _int64 = 0;
+            bottom_space : _int64 = 0;
+            if(vertical == "top") { bottom_space = vertical_height - content_height; }
+            else if(vertical == "middle") { top_space = (vertical_height - content_height) / 2; bottom_space = vertical_height - top_space - content_height; }
+            else { top_space = vertical_height - content_height; }
+            for(i : _int64 = 0; i < top_space; i++) { result.add(blank_line(blank_width)); }
+            result.add_all(body);
+            for(i : _int64 = 0; i < bottom_space; i++) { result.add(blank_line(blank_width)); }
+        } else {
+            result.add_all(body);
+        }
+        if(look != null && !look!!.is_null()) { result = segments.apply_style(result, look); }
+        return result;
+    }
+
+    private def blank_line(width: _int64) : segment {
+        if(pad) { return new segment(code_points.spaces(width) + "\n", look); }
+        return segment.line();
+    }
+
+    override def measure(options: render_options) : measurement {
+        return renderer.measure(inner, options);
+    }
+}

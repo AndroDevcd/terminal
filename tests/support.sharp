@@ -1,0 +1,84 @@
+mod terminal_tests_support;
+
+import ( std.io, terminal )
+
+/**
+ * What every test file of the package uses: expected texts with escape codes written with "\v" standing for the
+ * escape character (Sharp strings have no \e or \x1b), rendering at a width with colours on or off, and the
+ * collecting of failing rows so that one expect names them all.
+ */
+
+/** `text` with every \v (vertical tab) replaced by the escape character 27, the way the expected strings are written */
+def esc(text: string) : string {
+    d : _int8[] = text.data!!;
+    n : _int64 = sizeof(d);
+    buf := new char_buffer(n);
+    for(i : _int64 = 0; i < n; i++) {
+        if(d[i] == 11) { buf.append_char(27); } else { buf.append_char(d[i]); }
+    }
+    return buf.build();
+}
+
+/** `text` with the escape character shown as "\v", for readable failure messages */
+def unesc(text: string) : string {
+    d : _int8[] = text.data!!;
+    n : _int64 = sizeof(d);
+    buf := new char_buffer(n);
+    for(i : _int64 = 0; i < n; i++) {
+        if(d[i] == 27) { buf.append("\\e"); } else { buf.append_char(d[i]); }
+    }
+    return buf.build();
+}
+
+/** colours and control codes on, as for a terminal that shows them */
+def colors_on() {
+    terminal.interactive(true);
+    terminal.colors(true);
+}
+
+/** no colour codes, control codes still written (rich's color_system=None on a terminal) */
+def colors_off() {
+    terminal.interactive(true);
+    terminal.colors(false);
+}
+
+/** `thing` rendered at `width` cells, as printing it would write it */
+def rendered(thing: renderable, width: _int64) : string {
+    return renderer.to_string(thing, width, "");
+}
+
+/** `thing` rendered at `width` and justified */
+def rendered(thing: renderable, width: _int64, justify: string) : string {
+    return renderer.to_string(thing, width, justify);
+}
+
+/** the string of these code points */
+def chars(points: _int64[]) : string {
+    return code_points.to_string(points);
+}
+
+/** the pile of poo, two cells wide */
+def poo() : string {
+    return chars(new _int64[] { 0x1F4A9 });
+}
+
+/** the female mechanic: woman, zero width joiner, wrench - one grapheme of two cells */
+def mechanic() : string {
+    return chars(new _int64[] { 0x1F469, 0x200D, 0x1F527 });
+}
+
+/** a failing row noted: "name: expected ... but was ..." */
+def note_failure(failures: list<string>, name: string, expected: string, actual: string) {
+    failures.add(name + ": expected \"" + unesc(expected) + "\" but was \"" + unesc(actual) + "\"");
+}
+
+/** the rows that failed, one per line, or "" */
+def failing(failures: list<string>) : string {
+    if(failures.size() == 0) { return ""; }
+    return "\n" + io_strings.join(failures, "\n");
+}
+
+/** `text` repeated `count` times */
+def times(text: string, count: _int64) : string {
+    return io_strings.repeat(text, count);
+}

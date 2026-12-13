@@ -1,0 +1,190 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * The spinner animations of rich (rich/_spinners.py, from the cli-spinners project, MIT): a name, the frames and
+ * the time one frame is shown, in milliseconds. Data only; the class spinner plays them.
+ *
+ *     spinners.frames("dots")           ["⠋", "⠙", ...]
+ *     spinners.interval("dots")         80
+ *     spinners.names()                   every name
+ *
+ * Throws illegal_argument_exception for a name that is not in the set. Everything is static.
+ */
+class spinners {
+    /** the names of every animation */
+    static def names() : string[] {
+        return new string[] {
+            "dots", "dots2", "dots3", "dots4", "dots5", "dots6", "dots7", "dots8", "dots9", "dots10", "dots11",
+            "dots12", "dots8Bit", "line", "line2", "pipe", "simpleDots", "simpleDotsScrolling", "star", "star2",
+            "flip", "hamburger", "growVertical", "growHorizontal", "balloon", "balloon2", "noise", "bounce",
+            "boxBounce", "boxBounce2", "triangle", "arc", "circle", "squareCorners", "circleQuarters",
+            "circleHalves", "squish", "toggle", "toggle2", "toggle3", "toggle4", "toggle5", "toggle6", "toggle7",
+            "toggle8", "toggle9", "toggle10", "toggle11", "toggle12", "toggle13", "arrow", "arrow2", "arrow3",
+            "bouncingBar", "bouncingBall", "smiley", "monkey", "hearts", "clock", "earth", "material", "moon",
+            "runner", "pong", "shark", "dqpb", "weather", "christmas", "grenade", "point", "layer", "betaWave",
+            "aesthetic"
+        };
+    }
+
+    /** the milliseconds one frame of `name` is shown */
+    static def interval(name: string) : _int64 {
+        when(name) {
+            "dots" -> { return 80; }
+            "dots2" -> { return 80; }
+            "dots3" -> { return 80; }
+            "dots4" -> { return 80; }
+            "dots5" -> { return 80; }
+            "dots6" -> { return 80; }
+            "dots7" -> { return 80; }
+            "dots8" -> { return 80; }
+            "dots9" -> { return 80; }
+            "dots10" -> { return 80; }
+            "dots11" -> { return 100; }
+            "dots12" -> { return 80; }
+            "dots8Bit" -> { return 80; }
+            "line" -> { return 130; }
+            "line2" -> { return 100; }
+            "pipe" -> { return 100; }
+            "simpleDots" -> { return 400; }
+            "simpleDotsScrolling" -> { return 200; }
+            "star" -> { return 70; }
+            "star2" -> { return 80; }
+            "flip" -> { return 70; }
+            "hamburger" -> { return 100; }
+            "growVertical" -> { return 120; }
+            "growHorizontal" -> { return 120; }
+            "balloon" -> { return 140; }
+            "balloon2" -> { return 120; }
+            "noise" -> { return 100; }
+            "bounce" -> { return 120; }
+            "boxBounce" -> { return 120; }
+            "boxBounce2" -> { return 100; }
+            "triangle" -> { return 50; }
+            "arc" -> { return 100; }
+            "circle" -> { return 120; }
+            "squareCorners" -> { return 180; }
+            "circleQuarters" -> { return 120; }
+            "circleHalves" -> { return 50; }
+            "squish" -> { return 100; }
+            "toggle" -> { return 250; }
+            "toggle2" -> { return 80; }
+            "toggle3" -> { return 120; }
+            "toggle4" -> { return 100; }
+            "toggle5" -> { return 100; }
+            "toggle6" -> { return 300; }
+            "toggle7" -> { return 80; }
+            "toggle8" -> { return 100; }
+            "toggle9" -> { return 100; }
+            "toggle10" -> { return 100; }
+            "toggle11" -> { return 50; }
+            "toggle12" -> { return 120; }
+            "toggle13" -> { return 80; }
+            "arrow" -> { return 100; }
+            "arrow2" -> { return 80; }
+            "arrow3" -> { return 120; }
+            "bouncingBar" -> { return 80; }
+            "bouncingBall" -> { return 80; }
+            "smiley" -> { return 200; }
+            "monkey" -> { return 300; }
+            "hearts" -> { return 100; }
+            "clock" -> { return 100; }
+            "earth" -> { return 180; }
+            "material" -> { return 17; }
+            "moon" -> { return 80; }
+            "runner" -> { return 140; }
+            "pong" -> { return 80; }
+            "shark" -> { return 120; }
+            "dqpb" -> { return 100; }
+            "weather" -> { return 100; }
+            "christmas" -> { return 400; }
+            "grenade" -> { return 80; }
+            "point" -> { return 125; }
+            "layer" -> { return 150; }
+            "betaWave" -> { return 80; }
+            "aesthetic" -> { return 80; }
+        }
+        throw new illegal_argument_exception("spinner: no animation called \"" + name + "\"");
+    }
+
+    /** the frames of `name`, in order */
+    static def frames(name: string) : string[] {
+        when(name) {
+            "dots" -> { return new string[] { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }; }
+            "dots2" -> { return new string[] { "⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷" }; }
+            "dots3" -> { return new string[] { "⠋", "⠙", "⠚", "⠞", "⠖", "⠦", "⠴", "⠲", "⠳", "⠓" }; }
+            "dots4" -> { return new string[] { "⠄", "⠆", "⠇", "⠋", "⠙", "⠸", "⠰", "⠠", "⠰", "⠸", "⠙", "⠋", "⠇", "⠆" }; }
+            "dots5" -> { return new string[] { "⠋", "⠙", "⠚", "⠒", "⠂", "⠂", "⠒", "⠲", "⠴", "⠦", "⠖", "⠒", "⠐", "⠐", "⠒", "⠓", "⠋" }; }
+            "dots6" -> { return new string[] { "⠁", "⠉", "⠙", "⠚", "⠒", "⠂", "⠂", "⠒", "⠲", "⠴", "⠤", "⠄", "⠄", "⠤", "⠴", "⠲", "⠒", "⠂", "⠂", "⠒", "⠚", "⠙", "⠉", "⠁" }; }
+            "dots7" -> { return new string[] { "⠈", "⠉", "⠋", "⠓", "⠒", "⠐", "⠐", "⠒", "⠖", "⠦", "⠤", "⠠", "⠠", "⠤", "⠦", "⠖", "⠒", "⠐", "⠐", "⠒", "⠓", "⠋", "⠉", "⠈" }; }
+            "dots8" -> { return new string[] { "⠁", "⠁", "⠉", "⠙", "⠚", "⠒", "⠂", "⠂", "⠒", "⠲", "⠴", "⠤", "⠄", "⠄", "⠤", "⠠", "⠠", "⠤", "⠦", "⠖", "⠒", "⠐", "⠐", "⠒", "⠓", "⠋", "⠉", "⠈", "⠈" }; }
+            "dots9" -> { return new string[] { "⢹", "⢺", "⢼", "⣸", "⣇", "⡧", "⡗", "⡏" }; }
+            "dots10" -> { return new string[] { "⢄", "⢂", "⢁", "⡁", "⡈", "⡐", "⡠" }; }
+            "dots11" -> { return new string[] { "⠁", "⠂", "⠄", "⡀", "⢀", "⠠", "⠐", "⠈" }; }
+            "dots12" -> { return new string[] { "⢀⠀", "⡀⠀", "⠄⠀", "⢂⠀", "⡂⠀", "⠅⠀", "⢃⠀", "⡃⠀", "⠍⠀", "⢋⠀", "⡋⠀", "⠍⠁", "⢋⠁", "⡋⠁", "⠍⠉", "⠋⠉", "⠋⠉", "⠉⠙", "⠉⠙", "⠉⠩", "⠈⢙", "⠈⡙", "⢈⠩", "⡀⢙", "⠄⡙", "⢂⠩", "⡂⢘", "⠅⡘", "⢃⠨", "⡃⢐", "⠍⡐", "⢋⠠", "⡋⢀", "⠍⡁", "⢋⠁", "⡋⠁", "⠍⠉", "⠋⠉", "⠋⠉", "⠉⠙", "⠉⠙", "⠉⠩", "⠈⢙", "⠈⡙", "⠈⠩", "⠀⢙", "⠀⡙", "⠀⠩", "⠀⢘", "⠀⡘", "⠀⠨", "⠀⢐", "⠀⡐", "⠀⠠", "⠀⢀", "⠀⡀" }; }
+            "dots8Bit" -> { return new string[] { "⠀", "⠁", "⠂", "⠃", "⠄", "⠅", "⠆", "⠇", "⡀", "⡁", "⡂", "⡃", "⡄", "⡅", "⡆", "⡇", "⠈", "⠉", "⠊", "⠋", "⠌", "⠍", "⠎", "⠏", "⡈", "⡉", "⡊", "⡋", "⡌", "⡍", "⡎", "⡏", "⠐", "⠑", "⠒", "⠓", "⠔", "⠕", "⠖", "⠗", "⡐", "⡑", "⡒", "⡓", "⡔", "⡕", "⡖", "⡗", "⠘", "⠙", "⠚", "⠛", "⠜", "⠝", "⠞", "⠟", "⡘", "⡙", "⡚", "⡛", "⡜", "⡝", "⡞", "⡟", "⠠", "⠡", "⠢", "⠣", "⠤", "⠥", "⠦", "⠧", "⡠", "⡡", "⡢", "⡣", "⡤", "⡥", "⡦", "⡧", "⠨", "⠩", "⠪", "⠫", "⠬", "⠭", "⠮", "⠯", "⡨", "⡩", "⡪", "⡫", "⡬", "⡭", "⡮", "⡯", "⠰", "⠱", "⠲", "⠳", "⠴", "⠵", "⠶", "⠷", "⡰", "⡱", "⡲", "⡳", "⡴", "⡵", "⡶", "⡷", "⠸", "⠹", "⠺", "⠻", "⠼", "⠽", "⠾", "⠿", "⡸", "⡹", "⡺", "⡻", "⡼", "⡽", "⡾", "⡿", "⢀", "⢁", "⢂", "⢃", "⢄", "⢅", "⢆", "⢇", "⣀", "⣁", "⣂", "⣃", "⣄", "⣅", "⣆", "⣇", "⢈", "⢉", "⢊", "⢋", "⢌", "⢍", "⢎", "⢏", "⣈", "⣉", "⣊", "⣋", "⣌", "⣍", "⣎", "⣏", "⢐", "⢑", "⢒", "⢓", "⢔", "⢕", "⢖", "⢗", "⣐", "⣑", "⣒", "⣓", "⣔", "⣕", "⣖", "⣗", "⢘", "⢙", "⢚", "⢛", "⢜", "⢝", "⢞", "⢟", "⣘", "⣙", "⣚", "⣛", "⣜", "⣝", "⣞", "⣟", "⢠", "⢡", "⢢", "⢣", "⢤", "⢥", "⢦", "⢧", "⣠", "⣡", "⣢", "⣣", "⣤", "⣥", "⣦", "⣧", "⢨", "⢩", "⢪", "⢫", "⢬", "⢭", "⢮", "⢯", "⣨", "⣩", "⣪", "⣫", "⣬", "⣭", "⣮", "⣯", "⢰", "⢱", "⢲", "⢳", "⢴", "⢵", "⢶", "⢷", "⣰", "⣱", "⣲", "⣳", "⣴", "⣵", "⣶", "⣷", "⢸", "⢹", "⢺", "⢻", "⢼", "⢽", "⢾", "⢿", "⣸", "⣹", "⣺", "⣻", "⣼", "⣽", "⣾", "⣿" }; }
+            "line" -> { return new string[] { "-", "\\", "|", "/" }; }
+            "line2" -> { return new string[] { "⠂", "-", "–", "—", "–", "-" }; }
+            "pipe" -> { return new string[] { "┤", "┘", "┴", "└", "├", "┌", "┬", "┐" }; }
+            "simpleDots" -> { return new string[] { ".  ", ".. ", "...", "   " }; }
+            "simpleDotsScrolling" -> { return new string[] { ".  ", ".. ", "...", " ..", "  .", "   " }; }
+            "star" -> { return new string[] { "✶", "✸", "✹", "✺", "✹", "✷" }; }
+            "star2" -> { return new string[] { "+", "x", "*" }; }
+            "flip" -> { return new string[] { "_", "_", "_", "-", "`", "`", "'", "´", "-", "_", "_", "_" }; }
+            "hamburger" -> { return new string[] { "☱", "☲", "☴" }; }
+            "growVertical" -> { return new string[] { "▁", "▃", "▄", "▅", "▆", "▇", "▆", "▅", "▄", "▃" }; }
+            "growHorizontal" -> { return new string[] { "▏", "▎", "▍", "▌", "▋", "▊", "▉", "▊", "▋", "▌", "▍", "▎" }; }
+            "balloon" -> { return new string[] { " ", ".", "o", "O", "@", "*", " " }; }
+            "balloon2" -> { return new string[] { ".", "o", "O", "°", "O", "o", "." }; }
+            "noise" -> { return new string[] { "▓", "▒", "░" }; }
+            "bounce" -> { return new string[] { "⠁", "⠂", "⠄", "⠂" }; }
+            "boxBounce" -> { return new string[] { "▖", "▘", "▝", "▗" }; }
+            "boxBounce2" -> { return new string[] { "▌", "▀", "▐", "▄" }; }
+            "triangle" -> { return new string[] { "◢", "◣", "◤", "◥" }; }
+            "arc" -> { return new string[] { "◜", "◠", "◝", "◞", "◡", "◟" }; }
+            "circle" -> { return new string[] { "◡", "⊙", "◠" }; }
+            "squareCorners" -> { return new string[] { "◰", "◳", "◲", "◱" }; }
+            "circleQuarters" -> { return new string[] { "◴", "◷", "◶", "◵" }; }
+            "circleHalves" -> { return new string[] { "◐", "◓", "◑", "◒" }; }
+            "squish" -> { return new string[] { "╫", "╪" }; }
+            "toggle" -> { return new string[] { "⊶", "⊷" }; }
+            "toggle2" -> { return new string[] { "▫", "▪" }; }
+            "toggle3" -> { return new string[] { "□", "■" }; }
+            "toggle4" -> { return new string[] { "■", "□", "▪", "▫" }; }
+            "toggle5" -> { return new string[] { "▮", "▯" }; }
+            "toggle6" -> { return new string[] { "ဝ", "၀" }; }
+            "toggle7" -> { return new string[] { "⦾", "⦿" }; }
+            "toggle8" -> { return new string[] { "◍", "◌" }; }
+            "toggle9" -> { return new string[] { "◉", "◎" }; }
+            "toggle10" -> { return new string[] { "㊂", "㊀", "㊁" }; }
+            "toggle11" -> { return new string[] { "⧇", "⧆" }; }
+            "toggle12" -> { return new string[] { "☗", "☖" }; }
+            "toggle13" -> { return new string[] { "=", "*", "-" }; }
+            "arrow" -> { return new string[] { "←", "↖", "↑", "↗", "→", "↘", "↓", "↙" }; }
+            "arrow2" -> { return new string[] { "⬆️ ", "↗️ ", "➡️ ", "↘️ ", "⬇️ ", "↙️ ", "⬅️ ", "↖️ " }; }
+            "arrow3" -> { return new string[] { "▹▹▹▹▹", "▸▹▹▹▹", "▹▸▹▹▹", "▹▹▸▹▹", "▹▹▹▸▹", "▹▹▹▹▸" }; }
+            "bouncingBar" -> { return new string[] { "[    ]", "[=   ]", "[==  ]", "[=== ]", "[ ===]", "[  ==]", "[   =]", "[    ]", "[   =]", "[  ==]", "[ ===]", "[====]", "[=== ]", "[==  ]", "[=   ]" }; }
+            "bouncingBall" -> { return new string[] { "( ●    )", "(  ●   )", "(   ●  )", "(    ● )", "(     ●)", "(    ● )", "(   ●  )", "(  ●   )", "( ●    )", "(●     )" }; }
+            "smiley" -> { return new string[] { "😄 ", "😝 " }; }
+            "monkey" -> { return new string[] { "🙈 ", "🙈 ", "🙉 ", "🙊 " }; }
+            "hearts" -> { return new string[] { "💛 ", "💙 ", "💜 ", "💚 ", "❤️ " }; }
+            "clock" -> { return new string[] { "🕛 ", "🕐 ", "🕑 ", "🕒 ", "🕓 ", "🕔 ", "🕕 ", "🕖 ", "🕗 ", "🕘 ", "🕙 ", "🕚 " }; }
+            "earth" -> { return new string[] { "🌍 ", "🌎 ", "🌏 " }; }
+            "material" -> { return new string[] { "█▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁", "██▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁", "███▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁", "████▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁", "██████▁▁▁▁▁▁▁▁▁▁▁▁▁▁", "██████▁▁▁▁▁▁▁▁▁▁▁▁▁▁", "███████▁▁▁▁▁▁▁▁▁▁▁▁▁", "████████▁▁▁▁▁▁▁▁▁▁▁▁", "█████████▁▁▁▁▁▁▁▁▁▁▁", "█████████▁▁▁▁▁▁▁▁▁▁▁", "██████████▁▁▁▁▁▁▁▁▁▁", "███████████▁▁▁▁▁▁▁▁▁", "█████████████▁▁▁▁▁▁▁", "██████████████▁▁▁▁▁▁", "██████████████▁▁▁▁▁▁", "▁██████████████▁▁▁▁▁", "▁██████████████▁▁▁▁▁", "▁██████████████▁▁▁▁▁", "▁▁██████████████▁▁▁▁", "▁▁▁██████████████▁▁▁", "▁▁▁▁█████████████▁▁▁", "▁▁▁▁██████████████▁▁", "▁▁▁▁██████████████▁▁", "▁▁▁▁▁██████████████▁", "▁▁▁▁▁██████████████▁", "▁▁▁▁▁██████████████▁", "▁▁▁▁▁▁██████████████", "▁▁▁▁▁▁██████████████", "▁▁▁▁▁▁▁█████████████", "▁▁▁▁▁▁▁█████████████", "▁▁▁▁▁▁▁▁████████████", "▁▁▁▁▁▁▁▁████████████", "▁▁▁▁▁▁▁▁▁███████████", "▁▁▁▁▁▁▁▁▁███████████", "▁▁▁▁▁▁▁▁▁▁██████████", "▁▁▁▁▁▁▁▁▁▁██████████", "▁▁▁▁▁▁▁▁▁▁▁▁████████", "▁▁▁▁▁▁▁▁▁▁▁▁▁███████", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁██████", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█████", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█████", "█▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████", "██▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███", "██▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███", "███▁▁▁▁▁▁▁▁▁▁▁▁▁▁███", "████▁▁▁▁▁▁▁▁▁▁▁▁▁▁██", "█████▁▁▁▁▁▁▁▁▁▁▁▁▁▁█", "█████▁▁▁▁▁▁▁▁▁▁▁▁▁▁█", "██████▁▁▁▁▁▁▁▁▁▁▁▁▁█", "████████▁▁▁▁▁▁▁▁▁▁▁▁", "█████████▁▁▁▁▁▁▁▁▁▁▁", "█████████▁▁▁▁▁▁▁▁▁▁▁", "█████████▁▁▁▁▁▁▁▁▁▁▁", "█████████▁▁▁▁▁▁▁▁▁▁▁", "███████████▁▁▁▁▁▁▁▁▁", "████████████▁▁▁▁▁▁▁▁", "████████████▁▁▁▁▁▁▁▁", "██████████████▁▁▁▁▁▁", "██████████████▁▁▁▁▁▁", "▁██████████████▁▁▁▁▁", "▁██████████████▁▁▁▁▁", "▁▁▁█████████████▁▁▁▁", "▁▁▁▁▁████████████▁▁▁", "▁▁▁▁▁████████████▁▁▁", "▁▁▁▁▁▁███████████▁▁▁", "▁▁▁▁▁▁▁▁█████████▁▁▁", "▁▁▁▁▁▁▁▁█████████▁▁▁", "▁▁▁▁▁▁▁▁▁█████████▁▁", "▁▁▁▁▁▁▁▁▁█████████▁▁", "▁▁▁▁▁▁▁▁▁▁█████████▁", "▁▁▁▁▁▁▁▁▁▁▁████████▁", "▁▁▁▁▁▁▁▁▁▁▁████████▁", "▁▁▁▁▁▁▁▁▁▁▁▁███████▁", "▁▁▁▁▁▁▁▁▁▁▁▁███████▁", "▁▁▁▁▁▁▁▁▁▁▁▁▁███████", "▁▁▁▁▁▁▁▁▁▁▁▁▁███████", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█████", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁██", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁██", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁██", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁", "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁" }; }
+            "moon" -> { return new string[] { "🌑 ", "🌒 ", "🌓 ", "🌔 ", "🌕 ", "🌖 ", "🌗 ", "🌘 " }; }
+            "runner" -> { return new string[] { "🚶 ", "🏃 " }; }
+            "pong" -> { return new string[] { "▐⠂       ▌", "▐⠈       ▌", "▐ ⠂      ▌", "▐ ⠠      ▌", "▐  ⡀     ▌", "▐  ⠠     ▌", "▐   ⠂    ▌", "▐   ⠈    ▌", "▐    ⠂   ▌", "▐    ⠠   ▌", "▐     ⡀  ▌", "▐     ⠠  ▌", "▐      ⠂ ▌", "▐      ⠈ ▌", "▐       ⠂▌", "▐       ⠠▌", "▐       ⡀▌", "▐      ⠠ ▌", "▐      ⠂ ▌", "▐     ⠈  ▌", "▐     ⠂  ▌", "▐    ⠠   ▌", "▐    ⡀   ▌", "▐   ⠠    ▌", "▐   ⠂    ▌", "▐  ⠈     ▌", "▐  ⠂     ▌", "▐ ⠠      ▌", "▐ ⡀      ▌", "▐⠠       ▌" }; }
+            "shark" -> { return new string[] { "▐|\\____________▌", "▐_|\\___________▌", "▐__|\\__________▌", "▐___|\\_________▌", "▐____|\\________▌", "▐_____|\\_______▌", "▐______|\\______▌", "▐_______|\\_____▌", "▐________|\\____▌", "▐_________|\\___▌", "▐__________|\\__▌", "▐___________|\\_▌", "▐____________|\\▌", "▐____________/|▌", "▐___________/|_▌", "▐__________/|__▌", "▐_________/|___▌", "▐________/|____▌", "▐_______/|_____▌", "▐______/|______▌", "▐_____/|_______▌", "▐____/|________▌", "▐___/|_________▌", "▐__/|__________▌", "▐_/|___________▌", "▐/|____________▌" }; }
+            "dqpb" -> { return new string[] { "d", "q", "p", "b" }; }
+            "weather" -> { return new string[] { "☀️ ", "☀️ ", "☀️ ", "🌤 ", "⛅️ ", "🌥 ", "☁️ ", "🌧 ", "🌨 ", "🌧 ", "🌨 ", "🌧 ", "🌨 ", "⛈ ", "🌨 ", "🌧 ", "🌨 ", "☁️ ", "🌥 ", "⛅️ ", "🌤 ", "☀️ ", "☀️ " }; }
+            "christmas" -> { return new string[] { "🌲", "🎄" }; }
+            "grenade" -> { return new string[] { "،   ", "′   ", " ´ ", " ‾ ", "  ⸌", "  ⸊", "  |", "  ⁎", "  ⁕", " ෴ ", "  ⁓", "   ", "   ", "   " }; }
+            "point" -> { return new string[] { "∙∙∙", "●∙∙", "∙●∙", "∙∙●", "∙∙∙" }; }
+            "layer" -> { return new string[] { "-", "=", "≡" }; }
+            "betaWave" -> { return new string[] { "ρββββββ", "βρβββββ", "ββρββββ", "βββρβββ", "ββββρββ", "βββββρβ", "ββββββρ" }; }
+            "aesthetic" -> { return new string[] { "▰▱▱▱▱▱▱", "▰▰▱▱▱▱▱", "▰▰▰▱▱▱▱", "▰▰▰▰▱▱▱", "▰▰▰▰▰▱▱", "▰▰▰▰▰▰▱", "▰▰▰▰▰▰▰", "▰▱▱▱▱▱▱" }; }
+        }
+        throw new illegal_argument_exception("spinner: no animation called \"" + name + "\"");
+    }
+}

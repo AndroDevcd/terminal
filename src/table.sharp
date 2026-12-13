@@ -1,0 +1,930 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * One column of a table: its header and footer, how its cells are justified and aligned, its width or the way it
+ * is measured. Made by column() inside terminal.table { } or by table.add_column(); every setting returns the
+ * column itself, so they chain.
+ *
+ *     column("size").right().no_wrap()
+ *     column("name").width(20).ellipsis()
+ *     column("notes").ratio(2)                  (shares the free width when the table is expanded)
+ */
+class table_column {
+    /** what stands at the top */
+    header : renderable;
+    /** what stands at the bottom when the table shows a footer */
+    footer_cell : renderable;
+    header_look : style? = null;
+    footer_look : style? = null;
+    /** the style of the cells */
+    look : style? = null;
+    /** "left", "center", "right" or "full" */
+    justify : string = "left";
+    /** "top", "middle" or "bottom" */
+    vertical : string = "top";
+    /** "ellipsis", "crop" or "fold": what happens to a cell wider than the column when it may not wrap */
+    overflow : string = "ellipsis";
+    /** a fixed width, or -1 */
+    fixed_width : _int64 = -1;
+    /** the least width, or -1 */
+    least_width : _int64 = -1;
+    /** the most width, or -1 */
+    most_width : _int64 = -1;
+    /** the share of the free width when the table is expanded, or -1 for "as wide as the content" */
+    ratio_share : _int64 = -1;
+    /** true when cells may not be wrapped */
+    wrap_off : bool = false;
+    /** the cells, one per row (not the header) */
+    cells : list<renderable> = new list<renderable>();
+    /** the position in the table */
+    index : _int64 = 0;
+
+    table_column(header: renderable) {
+        self->header = header;
+        footer_cell = new text("");
+    }
+
+    table_column(header: string) {
+        self->header = new text(header);
+        footer_cell = new text("");
+    }
+
+    /** the footer */
+    def footer(label: string) : self { footer_cell = new text(label); return self; }
+    def footer(label: renderable) : self { footer_cell = label; return self; }
+    /** cells against the left edge (the default) */
+    def left() : self { justify = "left"; return self; }
+    /** cells in the middle */
+    def centre() : self { justify = "center"; return self; }
+    def center() : self { justify = "center"; return self; }
+    /** cells against the right edge */
+    def right() : self { justify = "right"; return self; }
+    /** cells spread to the full width */
+    def full() : self { justify = "full"; return self; }
+    /** how cells are justified: "left", "center", "right" or "full" */
+    def justified(how: string) : self { justify = how; return self; }
+    /** cells at the top of a tall row (the default) */
+    def top() : self { vertical = "top"; return self; }
+    /** cells in the middle of a tall row */
+    def middle() : self { vertical = "middle"; return self; }
+    /** cells at the bottom of a tall row */
+    def bottom() : self { vertical = "bottom"; return self; }
+    /** a too-wide cell ends with "…" (the default) */
+    def ellipsis() : self { overflow = "ellipsis"; return self; }
+    /** a too-wide cell is cut */
+    def crop() : self { overflow = "crop"; return self; }
+    /** a too-wide cell is folded onto more lines */
+    def fold() : self { overflow = "fold"; return self; }
+    /** what happens to a too-wide cell: "ellipsis", "crop" or "fold" */
+    def overflowing(how: string) : self { overflow = how; return self; }
+    /** a fixed width in cells */
+    def width(cells: _int64) : self { fixed_width = cells; return self; }
+    /** the least width */
+    def min_width(cells: _int64) : self { least_width = cells; return self; }
+    /** the most width */
+    def max_width(cells: _int64) : self { most_width = cells; return self; }
+    /** the share of the free width when the table expands */
+    def ratio(share: _int64) : self { ratio_share = share; return self; }
+    /** cells are never wrapped */
+    def no_wrap() : self { wrap_off = true; return self; }
+    def no_wrap(on: bool) : self { wrap_off = on; return self; }
+    /** the style of the cells */
+    def style(look: style?) : self { self->look = look; return self; }
+    def style(words: string) : self { look = terminal#style.parse(words); return self; }
+    /** the style of the header */
+    def header_style(look: style?) : self { header_look = look; return self; }
+    def header_style(words: string) : self { header_look = terminal#style.parse(words); return self; }
+    /** the style of the footer */
+    def footer_style(look: style?) : self { footer_look = look; return self; }
+
+    /** true when the column shares the free width */
+    def is_flexible() : bool {
+        return ratio_share >= 0;
+    }
+
+    /** a column with the same settings and no cells */
+    def copy() : table_column {
+        made := new table_column(header);
+        made.footer_cell = footer_cell;
+        made.header_look = header_look;
+        made.footer_look = footer_look;
+        made.look = look;
+        made.justify = justify;
+        made.vertical = vertical;
+        made.overflow = overflow;
+        made.fixed_width = fixed_width;
+        made.least_width = least_width;
+        made.most_width = most_width;
+        made.ratio_share = ratio_share;
+        made.wrap_off = wrap_off;
+        made.index = index;
+        return made;
+    }
+}
+
+/**
+ * One row of a table: its style and whether a line is drawn under it. Made by row() inside terminal.table { }
+ * or by table.add_row(); `row("a", "b").style("dim").section()` chains.
+ */
+class table_row {
+    /** the style of the whole row, or null */
+    look : style? = null;
+    /** true when a line is drawn under this row */
+    end_section : bool = false;
+
+    /** the style of the whole row */
+    def style(look: style?) : self { self->look = look; return self; }
+    def style(words: string) : self { look = terminal#style.parse(words); return self; }
+    /** a line is drawn under this row */
+    def section() : self { end_section = true; return self; }
+}
+
+/** a cell as the table renders it: the renderable with its padding, its style and its vertical alignment */
+class table_cell {
+    look : style?;
+    content : renderable;
+    vertical : string;
+
+    table_cell(look: style?, content: renderable, vertical: string) {
+        self->look = look;
+        self->content = content;
+        self->vertical = vertical;
+    }
+}
+
+/**
+ * A table: columns with headers, rows of cells, a box around and between them, a title above and a caption below.
+ * Column widths are measured from the content and shared out the way rich does it when the table is wider than
+ * the terminal (the widest wrappable columns give first); a column can have a fixed width, a ratio of the free
+ * width, or no wrapping. Everything renders to a string first.
+ *
+ *     terminal.table {
+ *         title("Packages");
+ *         column("name"); column("version").centre(); column("size").right();
+ *         row("yaml", "0.1.3", "12 kB"); row("markdown", "0.1.0", "80 kB");
+ *     }.print();
+ *
+ *     t := terminal.table().box(box.rounded()).show_lines().width(60);      // the same by hand
+ *     t.add_column(new table_column("name")); t.add_row(cells);
+ *     text := t.render();                                                   // or t.render(60), t.print()
+ *
+ * Inside the block the words are title(), caption(), column(header), row(cells...), section(); a row with fewer cells
+ * than columns is padded with empty cells, one with more adds columns. The box styles are in the class box; padding
+ * is (top, right, bottom, left) and (0, 1) unless changed. The rendering is rich's Table (rich/table.py) line for line.
+ * Python's analogue is rich.table, Go's lipgloss/table, Java's picocli / JLine tables.
+ */
+class table : renderable {
+    /** the tables being filled by a block, innermost last */
+    static building : list<table> = new list<table>();
+
+    columns : list<table_column> = new list<table_column>();
+    rows : list<table_row> = new list<table_row>();
+    title_text : text? = null;
+    caption_text : text? = null;
+    /** a fixed width (when width_set) */
+    fixed_width : _int64 = -1;
+    /** true when a width was given */
+    width_set : bool = false;
+    /** the least width, or -1 */
+    least_width : _int64 = -1;
+    /** the box to draw with, or null for none */
+    frame : box? = null;
+    /** false lets box characters stand that the old Windows console cannot draw */
+    safe_box : bool = true;
+    pad_top : _int64 = 0;
+    pad_right : _int64 = 1;
+    pad_bottom : _int64 = 0;
+    pad_left : _int64 = 1;
+    collapse_padding : bool = false;
+    pad_edge : bool = true;
+    expanding : bool = false;
+    header_shown : bool = true;
+    footer_shown : bool = false;
+    edge_shown : bool = true;
+    lines_shown : bool = false;
+    /** blank lines between rows */
+    leading_lines : _int64 = 0;
+    look : style? = null;
+    row_looks : list<style> = new list<style>();
+    header_look : style? = null;
+    footer_look : style? = null;
+    border_look : style? = null;
+    title_look : style? = null;
+    caption_look : style? = null;
+    title_justify : string = "center";
+    caption_justify : string = "center";
+
+    table() {
+        frame = box.heavy_head();
+        header_look = terminal#style.of().bold();
+        footer_look = terminal#style.of().bold();
+    }
+
+    /** the table the block words act on. Throws illegal_state_exception outside a block. */
+    static def current() : table {
+        if(building.size() == 0) { throw new illegal_state_exception("terminal: column(), row(), title() and the others belong inside terminal.table { }"); }
+        return building.last();
+    }
+
+    /** a table without lines, header or footer and no padding - rich's Table.grid */
+    static def grid() : table {
+        made := new table();
+        made.frame = null;
+        made.pad_top = 0; made.pad_right = 0; made.pad_bottom = 0; made.pad_left = 0;
+        made.collapse_padding = true;
+        made.header_shown = false;
+        made.footer_shown = false;
+        made.edge_shown = false;
+        made.pad_edge = false;
+        return made;
+    }
+
+    /* ---------------------------------------------------------------- settings */
+
+    /** the title above the table */
+    def title(words: string) : self { title_text = new text(words); return self; }
+    def title(words: text) : self { title_text = words; return self; }
+    /** the caption below the table */
+    def caption(words: string) : self { caption_text = new text(words); return self; }
+    def caption(words: text) : self { caption_text = words; return self; }
+    /** a fixed width (also expands the table to it) */
+    def width(cells: _int64) : self { fixed_width = cells; width_set = true; return self; }
+    /** the least width */
+    def min_width(cells: _int64) : self { least_width = cells; return self; }
+    /** the box style */
+    def box(style: box) : self { frame = style; return self; }
+    def box(name: string) : self { frame = terminal#box.named(name); return self; }
+    /** no lines at all */
+    def no_box() : self { frame = null; return self; }
+    /** the padding of every cell: top, right, bottom, left */
+    def padding(top: _int64, right: _int64, bottom: _int64, left: _int64) : self {
+        pad_top = top; pad_right = right; pad_bottom = bottom; pad_left = left; return self;
+    }
+    /** the same padding on every side */
+    def padding(all: _int64) : self { return padding(all, all, all, all); }
+    /** vertical and horizontal padding */
+    def padding(vertical: _int64, horizontal: _int64) : self { return padding(vertical, horizontal, vertical, horizontal); }
+    /** padding between neighbouring cells counted once */
+    def collapse(on: bool) : self { collapse_padding = on; return self; }
+    /** padding also at the table's edge */
+    def edge_padding(on: bool) : self { pad_edge = on; return self; }
+    /** as wide as the room allows */
+    def expand() : self { expanding = true; return self; }
+    def expand(on: bool) : self { expanding = on; return self; }
+    /** the header row shown or not */
+    def show_header(on: bool) : self { header_shown = on; return self; }
+    def no_header() : self { header_shown = false; return self; }
+    /** the footer row shown */
+    def show_footer() : self { footer_shown = true; return self; }
+    def show_footer(on: bool) : self { footer_shown = on; return self; }
+    /** the box around the table drawn or not */
+    def show_edge(on: bool) : self { edge_shown = on; return self; }
+    def no_edge() : self { edge_shown = false; return self; }
+    /** a line between every two rows */
+    def show_lines() : self { lines_shown = true; return self; }
+    def show_lines(on: bool) : self { lines_shown = on; return self; }
+    /** blank lines between rows */
+    def leading(lines: _int64) : self { leading_lines = lines; return self; }
+    /** the style of the whole table */
+    def style(look: style?) : self { self->look = look; return self; }
+    def style(words: string) : self { look = terminal#style.parse(words); return self; }
+    /** styles rows take in turn */
+    def row_styles(looks: list<style>) : self { row_looks = looks; return self; }
+    def row_styles(first: string, second: string) : self {
+        row_looks = new list<style>(); row_looks.add(terminal#style.parse(first)); row_looks.add(terminal#style.parse(second)); return self;
+    }
+    def header_style(look: style?) : self { header_look = look; return self; }
+    def footer_style(look: style?) : self { footer_look = look; return self; }
+    def border_style(look: style?) : self { border_look = look; return self; }
+    def border_style(words: string) : self { border_look = terminal#style.parse(words); return self; }
+    def title_style(look: style?) : self { title_look = look; return self; }
+    def caption_style(look: style?) : self { caption_look = look; return self; }
+    /** where the title stands: "left", "center" or "right" */
+    def title_justified(how: string) : self { title_justify = how; return self; }
+    def caption_justified(how: string) : self { caption_justify = how; return self; }
+    /** false lets box characters stand that the old Windows console cannot draw */
+    def safe(on: bool) : self { safe_box = on; return self; }
+
+    /* ---------------------------------------------------------------- content */
+
+    /** one more column at the right */
+    def add_column(column: table_column) : table_column {
+        column.index = columns.size();
+        columns.add(column);
+        return column;
+    }
+
+    /** one more column at the right with this header */
+    def add_column(header: string) : table_column {
+        return add_column(new table_column(header));
+    }
+
+    /** one more row; fewer cells than columns are padded with empty ones, more add columns */
+    def add_row(cells: list<renderable>) : table_row {
+        count : _int64 = cells.size();
+        for(index : _int64 = 0; index < count || index < columns.size(); index++) {
+            if(index == columns.size()) {
+                extra := new table_column("");
+                extra.index = index;
+                foreach(existing in rows) { extra.cells.add(new text("")); }
+                columns.add(extra);
+            }
+            column := columns.at(index);
+            if(index < count) { column.cells.add(cells.at(index)); } else { column.cells.add(new text("")); }
+        }
+        made := new table_row();
+        rows.add(made);
+        return made;
+    }
+
+    /** one more row of plain texts */
+    def add_row(cells: list<string>) : table_row {
+        items := new list<renderable>();
+        foreach(cell in cells) { items.add(new text(cell) as renderable); }
+        return add_row(items);
+    }
+
+    /** a line under the last row */
+    def add_section() : self {
+        if(rows.size() > 0) { rows.last().end_section = true; }
+        return self;
+    }
+
+    /** the number of rows */
+    def row_count() : _int64 {
+        return rows.size();
+    }
+
+    /** true when the table expands to the room or has a fixed width */
+    def is_expanding() : bool {
+        return expanding || width_set;
+    }
+
+    /** the style of row `index`: the row styles in turn, then the row's own */
+    def row_style(index: _int64) : style {
+        result : style = terminal#style.none();
+        if(row_looks.size() > 0) { result = result.combine(row_looks.at(index % row_looks.size())); }
+        own := rows.at(index).look;
+        if(own != null) { result = result.combine(own); }
+        return result;
+    }
+
+    /* ---------------------------------------------------------------- measuring */
+
+    /** the cells the box adds: the edges and the dividers */
+    private def extra_width() : _int64 {
+        width : _int64 = 0;
+        if(frame != null && edge_shown) { width += 2; }
+        if(frame != null) { width += columns.size() - 1; }
+        return width;
+    }
+
+    override def measure(options: render_options) : measurement {
+        max_width : _int64 = options.max_width;
+        if(width_set) { max_width = fixed_width; }
+        if(max_width < 0) { return new measurement(0, 0); }
+        extra : _int64 = extra_width();
+        widths := calculate_column_widths(options.update_width(max_width - extra));
+        total : _int64 = 0;
+        for(i : _int64 = 0; i < sizeof(widths); i++) { total += widths[i]; }
+        minimum : _int64 = extra;
+        maximum : _int64 = extra;
+        inner := options.update_width(total);
+        foreach(column in columns) {
+            m := measure_column(inner, column);
+            minimum += m.minimum;
+            maximum += m.maximum;
+        }
+        if(width_set) { maximum = fixed_width; }
+        return new measurement(minimum, maximum).clamp(least_width, -1);
+    }
+
+    /** the padding each cell of column `column_index` adds to the width */
+    private def padding_width(column_index: _int64) : _int64 {
+        left : _int64 = pad_left;
+        right : _int64 = pad_right;
+        if(collapse_padding) {
+            left = 0;
+            right = pad_right;
+        }
+        if(!pad_edge) {
+            if(column_index == 0) { left = 0; }
+            if(column_index == columns.size() - 1) { right = 0; }
+        }
+        return left + right;
+    }
+
+    /** the cells of a column with their padding, header and footer included when shown */
+    private def get_cells(column_index: _int64, column: table_column) : list<table_cell> {
+        any_padding : bool = pad_top != 0 || pad_right != 0 || pad_bottom != 0 || pad_left != 0;
+        first_column : bool = column_index == 0;
+        last_column : bool = column_index == columns.size() - 1;
+        raw_looks := new list<style>();
+        raw_cells := new list<renderable>();
+        if(header_shown) {
+            raw_looks.add(terminal#style.none().combine(header_look).combine(column.header_look));
+            raw_cells.add(column.header);
+        }
+        cell_look : style = terminal#style.none().combine(column.look);
+        foreach(cell in column.cells) {
+            raw_looks.add(cell_look);
+            raw_cells.add(cell);
+        }
+        if(footer_shown) {
+            raw_looks.add(terminal#style.none().combine(footer_look).combine(column.footer_look));
+            raw_cells.add(column.footer_cell);
+        }
+        result := new list<table_cell>();
+        count : _int64 = raw_cells.size();
+        for(i : _int64 = 0; i < count; i++) {
+            content := raw_cells.at(i);
+            vertical : string = column.vertical;
+            if(any_padding) {
+                first_row : bool = i == 0;
+                last_row : bool = i == count - 1;
+                top : _int64 = pad_top; right : _int64 = pad_right; bottom : _int64 = pad_bottom; left : _int64 = pad_left;
+                if(collapse_padding) {
+                    if(!first_column) { left = left - right; if(left < 0) { left = 0; } }
+                    if(!last_row) { bottom = top - bottom; if(bottom < 0) { bottom = 0; } }
+                }
+                if(!pad_edge) {
+                    if(first_column) { left = 0; }
+                    if(last_column) { right = 0; }
+                    if(first_row) { top = 0; }
+                    if(last_row) { bottom = 0; }
+                }
+                result.add(new table_cell(raw_looks.at(i), new padding(content, top, right, bottom, left), vertical));
+            } else {
+                result.add(new table_cell(raw_looks.at(i), content, vertical));
+            }
+        }
+        return result;
+    }
+
+    /** the least and most width of a column, padding included */
+    private def measure_column(options: render_options, column: table_column) : measurement {
+        max_width : _int64 = options.max_width;
+        if(max_width < 1) { return new measurement(0, 0); }
+        pad : _int64 = padding_width(column.index);
+        if(column.fixed_width >= 0) {
+            return new measurement(column.fixed_width + pad, column.fixed_width + pad).with_maximum(max_width);
+        }
+        min_widths := new list<_int64>();
+        max_widths := new list<_int64>();
+        foreach(cell in get_cells(column.index, column)) {
+            m := renderer.measure(cell.content, options);
+            min_widths.add(m.minimum);
+            max_widths.add(m.maximum);
+        }
+        lower : _int64 = 1;
+        upper : _int64 = max_width;
+        if(min_widths.size() > 0) {
+            lower = 0;
+            foreach(w in min_widths) { if(w > lower) { lower = w; } }
+            upper = 0;
+            foreach(w in max_widths) { if(w > upper) { upper = w; } }
+        }
+        result := new measurement(lower, upper).with_maximum(max_width);
+        min_bound : _int64 = -1;
+        if(column.least_width >= 0) { min_bound = column.least_width + pad; }
+        max_bound : _int64 = -1;
+        if(column.most_width >= 0) { max_bound = column.most_width + pad; }
+        return result.clamp(min_bound, max_bound);
+    }
+
+    /** the widths of the columns including padding, not the borders (rich's _calculate_column_widths) */
+    private def calculate_column_widths(options: render_options) : _int64[] {
+        max_width : _int64 = options.max_width;
+        count : _int64 = columns.size();
+        ranges := new list<measurement>();
+        foreach(column in columns) { ranges.add(measure_column(options, column)); }
+        widths := new _int64[count];
+        for(i : _int64 = 0; i < count; i++) {
+            widths[i] = ranges.at(i).maximum;
+            if(widths[i] == 0) { widths[i] = 1; }
+        }
+        if(is_expanding()) {
+            ratios := new list<_int64>();
+            any_ratio : bool = false;
+            foreach(column in columns) {
+                if(column.is_flexible()) {
+                    r : _int64 = column.ratio_share;
+                    ratios.add(r);
+                    if(r > 0) { any_ratio = true; }
+                }
+            }
+            if(any_ratio) {
+                fixed_total : _int64 = 0;
+                fixed_widths := new _int64[count];
+                for(i : _int64 = 0; i < count; i++) {
+                    if(columns.at(i).is_flexible()) { fixed_widths[i] = 0; } else { fixed_widths[i] = ranges.at(i).maximum; }
+                    fixed_total += fixed_widths[i];
+                }
+                flex_minimum := new list<_int64>();
+                foreach(column in columns) {
+                    if(column.is_flexible()) {
+                        least : _int64 = column.fixed_width;
+                        if(least < 1) { least = 1; }
+                        flex_minimum.add(least + padding_width(column.index));
+                    }
+                }
+                flex_widths := ratio.distribute(max_width - fixed_total, ratios, flex_minimum);
+                flex_index : _int64 = 0;
+                for(i : _int64 = 0; i < count; i++) {
+                    if(columns.at(i).is_flexible()) {
+                        widths[i] = fixed_widths[i] + flex_widths.at(flex_index);
+                        flex_index++;
+                    }
+                }
+            }
+        }
+        table_width : _int64 = sum(widths);
+        if(table_width > max_width) {
+            wrapable := new bool[count];
+            for(i : _int64 = 0; i < count; i++) {
+                wrapable[i] = columns.at(i).fixed_width < 0 && !columns.at(i).wrap_off;
+            }
+            widths = collapse_widths(widths, wrapable, max_width);
+            table_width = sum(widths);
+            if(table_width > max_width) {
+                excess : _int64 = table_width - max_width;
+                ones := new list<_int64>();
+                maximums := new list<_int64>();
+                values := new list<_int64>();
+                for(i : _int64 = 0; i < count; i++) { ones.add(1); maximums.add(widths[i]); values.add(widths[i]); }
+                reduced := ratio.reduce(excess, ones, maximums, values);
+                for(i : _int64 = 0; i < count; i++) { widths[i] = reduced.at(i); }
+                table_width = sum(widths);
+            }
+            for(i : _int64 = 0; i < count; i++) {
+                m := measure_column(options.update_width(widths[i]), columns.at(i));
+                widths[i] = m.maximum;
+            }
+        }
+        if((table_width < max_width && is_expanding()) || (least_width >= 0 && table_width < least_width - extra_width())) {
+            target : _int64 = max_width;
+            if(least_width >= 0) {
+                target = least_width - extra_width();
+                if(max_width < target) { target = max_width; }
+            }
+            current_widths := new list<_int64>();
+            for(i : _int64 = 0; i < count; i++) { current_widths.add(widths[i]); }
+            pads := ratio.distribute(target - table_width, current_widths, null);
+            for(i : _int64 = 0; i < count; i++) { widths[i] = widths[i] + pads.at(i); }
+        }
+        return widths;
+    }
+
+    private static def sum(values: _int64[]) : _int64 {
+        total : _int64 = 0;
+        for(i : _int64 = 0; i < sizeof(values); i++) { total += values[i]; }
+        return total;
+    }
+
+    /** the widths reduced to `max_width`: the widest wrappable column gives first (rich's _collapse_widths) */
+    private static def collapse_widths(widths: _int64[], wrapable: bool[], max_width: _int64) : _int64[] {
+        count : _int64 = sizeof(widths);
+        total_width : _int64 = sum(widths);
+        excess_width : _int64 = total_width - max_width;
+        any_wrapable : bool = false;
+        for(i : _int64 = 0; i < count; i++) { if(wrapable[i]) { any_wrapable = true; } }
+        if(!any_wrapable) { return widths; }
+        while(total_width > 0 && excess_width > 0) {
+            max_column : _int64 = 0;
+            for(i : _int64 = 0; i < count; i++) { if(wrapable[i] && widths[i] > max_column) { max_column = widths[i]; } }
+            second_max : _int64 = 0;
+            for(i : _int64 = 0; i < count; i++) {
+                if(wrapable[i] && widths[i] != max_column && widths[i] > second_max) { second_max = widths[i]; }
+            }
+            column_difference : _int64 = max_column - second_max;
+            ratios := new list<_int64>();
+            any_ratio : bool = false;
+            for(i : _int64 = 0; i < count; i++) {
+                if(widths[i] == max_column && wrapable[i]) { ratios.add(1); any_ratio = true; } else { ratios.add(0); }
+            }
+            if(!any_ratio || column_difference == 0) { break; }
+            max_reduce := new list<_int64>();
+            values := new list<_int64>();
+            limit : _int64 = excess_width;
+            if(column_difference < limit) { limit = column_difference; }
+            for(i : _int64 = 0; i < count; i++) { max_reduce.add(limit); values.add(widths[i]); }
+            reduced := ratio.reduce(excess_width, ratios, max_reduce, values);
+            for(i : _int64 = 0; i < count; i++) { widths[i] = reduced.at(i); }
+            total_width = sum(widths);
+            excess_width = total_width - max_width;
+        }
+        return widths;
+    }
+
+    /* ---------------------------------------------------------------- rendering */
+
+    override def render(options: render_options) : list<segment> {
+        result := new list<segment>();
+        if(columns.size() == 0) {
+            result.add(new segment("\n"));
+            return result;
+        }
+        max_width : _int64 = options.max_width;
+        if(width_set) { max_width = fixed_width; }
+        extra : _int64 = extra_width();
+        widths := calculate_column_widths(options.update_width(max_width - extra));
+        table_width : _int64 = sum(widths) + extra;
+        render_options := options.update_width(table_width).with_height(-1);
+        if(title_text != null) {
+            annotation := title_text!!.copy();
+            annotation.stylize_before(pick(title_look, terminal#style.of().italic()));
+            result.add_all(renderer.render(annotation, render_options.with_justify(title_justify)));
+        }
+        result.add_all(render_body(render_options, widths));
+        if(caption_text != null) {
+            annotation := caption_text!!.copy();
+            annotation.stylize_before(pick(caption_look, terminal#style.of().italic().dim()));
+            result.add_all(renderer.render(annotation, render_options.with_justify(caption_justify)));
+        }
+        return result;
+    }
+
+    private static def pick(first: style?, otherwise: style) : style {
+        if(first != null) { return first!!; }
+        return otherwise;
+    }
+
+    private def render_body(options: render_options, widths: _int64[]) : list<segment> {
+        result := new list<segment>();
+        table_style : style = terminal#style.none().combine(look);
+        border_style : style = table_style.combine(border_look);
+        column_count : _int64 = columns.size();
+        column_cells := new list<list<table_cell> >();
+        for(i : _int64 = 0; i < column_count; i++) { column_cells.add(get_cells(i, columns.at(i))); }
+        row_total : _int64 = column_cells.at(0).size();
+        drawn : box? = null;
+        if(frame != null) {
+            drawn = frame!!.substitute(options, safe_box);
+            if(!header_shown) { drawn = drawn!!.plain_headed(); }
+        }
+        new_line := segment.line();
+        if(drawn != null && edge_shown) {
+            result.add(new segment(drawn!!.get_top(widths), border_style));
+            result.add(new_line);
+        }
+        for(index : _int64 = 0; index < row_total; index++) {
+            first : bool = index == 0;
+            last : bool = index == row_total - 1;
+            header_row : bool = first && header_shown;
+            footer_row : bool = last && footer_shown;
+            row : table_row? = null;
+            if(!header_row && !footer_row) {
+                row_index : _int64 = index;
+                if(header_shown) { row_index = index - 1; }
+                row = rows.at(row_index);
+            }
+            row_look : style = terminal#style.none();
+            if(!header_row && !footer_row) {
+                row_index : _int64 = index;
+                if(header_shown) { row_index = index - 1; }
+                row_look = row_style(row_index);
+            }
+            max_height : _int64 = 1;
+            rendered_cells := new list<list<list<segment> > >();
+            for(c : _int64 = 0; c < column_count; c++) {
+                column := columns.at(c);
+                cell := column_cells.at(c).at(index);
+                cell_options := options.update_width(widths[c]).with_justify(column.justify).with_no_wrap(column.wrap_off).with_overflow(column.overflow).with_height(-1);
+                cell_look : style = terminal#style.none().combine(cell.look).combine(row_look);
+                lines := renderer.render_lines(cell.content, cell_options, cell_look, true, false);
+                if(lines.size() > max_height) { max_height = lines.size(); }
+                rendered_cells.add(lines);
+            }
+            row_height : _int64 = 0;
+            foreach(lines in rendered_cells) { if(lines.size() > row_height) { row_height = lines.size(); } }
+            shaped := new list<list<list<segment> > >();
+            for(c : _int64 = 0; c < column_count; c++) {
+                cell := column_cells.at(c).at(index);
+                cell_look : style = terminal#style.none().combine(cell.look).combine(row_look);
+                vertical : string = cell.vertical;
+                if(header_row) { vertical = "bottom"; } else if(footer_row) { vertical = "top"; }
+                aligned : list<list<segment> > = rendered_cells.at(c);
+                if(vertical == "top") { aligned = segments.align_top(aligned, widths[c], row_height, cell_look, false); }
+                else if(vertical == "middle") { aligned = segments.align_middle(aligned, widths[c], row_height, cell_look, false); }
+                else { aligned = segments.align_bottom(aligned, widths[c], row_height, cell_look, false); }
+                shaped.add(segments.set_shape(aligned, widths[c], max_height, null, false));
+            }
+            if(drawn != null) {
+                b : box = drawn!!;
+                if(last && footer_shown) {
+                    result.add(new segment(b.get_row(widths, "foot", edge_shown), border_style));
+                    result.add(new_line);
+                }
+                left_text : string = b.mid_left; right_text : string = b.mid_right; divider_text : string = b.mid_vertical;
+                if(first) { left_text = b.head_left; right_text = b.head_right; divider_text = b.head_vertical; }
+                else if(last) { left_text = b.foot_left; right_text = b.foot_right; divider_text = b.foot_vertical; }
+                left := new segment(left_text, border_style);
+                right := new segment(right_text, border_style);
+                divider := new segment(divider_text, border_style);
+                if(io_strings.trim(divider_text).size() == 0) {
+                    divider = new segment(divider_text, row_look.background_style().combine(border_style));
+                }
+                for(line_no : _int64 = 0; line_no < max_height; line_no++) {
+                    if(edge_shown) { result.add(left); }
+                    for(c : _int64 = 0; c < column_count; c++) {
+                        result.add_all(shaped.at(c).at(line_no));
+                        if(c < column_count - 1) { result.add(divider); }
+                    }
+                    if(edge_shown) { result.add(right); }
+                    result.add(new_line);
+                }
+            } else {
+                for(line_no : _int64 = 0; line_no < max_height; line_no++) {
+                    for(c : _int64 = 0; c < column_count; c++) { result.add_all(shaped.at(c).at(line_no)); }
+                    result.add(new_line);
+                }
+            }
+            if(drawn != null && first && header_shown) {
+                result.add(new segment(drawn!!.get_row(widths, "head", edge_shown), border_style));
+                result.add(new_line);
+            }
+            end_section : bool = row != null && row!!.end_section;
+            if(drawn != null && (lines_shown || leading_lines > 0 || end_section)) {
+                if(!last && !(footer_shown && index >= row_total - 2) && !(header_shown && header_row)) {
+                    if(leading_lines > 0) {
+                        result.add(new segment(code_points.repeat_text(drawn!!.get_row(widths, "mid", edge_shown), leading_lines), border_style));
+                    } else {
+                        result.add(new segment(drawn!!.get_row(widths, "row", edge_shown), border_style));
+                    }
+                    result.add(new_line);
+                }
+            }
+        }
+        if(drawn != null && edge_shown) {
+            result.add(new segment(drawn!!.get_bottom(widths), border_style));
+            result.add(new_line);
+        }
+        return result;
+    }
+
+    /** the table rendered at the terminal's width, every line ending with "\n" */
+    def render() : string {
+        return terminal.render(self);
+    }
+
+    /** the table rendered at `width` cells */
+    def render(width: _int64) : string {
+        return terminal.render(self, width);
+    }
+
+    /** the table printed */
+    def print() {
+        terminal.print(self);
+    }
+}
+
+/**
+ * Sharing a width out by ratios: rich's _ratio.py. Everything is static.
+ */
+class ratio {
+    /** `total` shared by `ratios`, each at least its minimum (null for none); the parts add up to `total` */
+    static def distribute(total: _int64, ratios: list<_int64>, minimums: list<_int64>?) : list<_int64> {
+        used := new list<_int64>();
+        for(i : _int64 = 0; i < ratios.size(); i++) {
+            r : _int64 = ratios.at(i);
+            if(minimums != null && minimums!!.at(i) == 0) { r = 0; }
+            used.add(r);
+        }
+        total_ratio : _int64 = 0;
+        foreach(r in used) { total_ratio += r; }
+        if(total_ratio <= 0) { throw new illegal_argument_exception("ratio: the sum of the ratios must be above 0"); }
+        remaining : _int64 = total;
+        result := new list<_int64>();
+        for(i : _int64 = 0; i < used.size(); i++) {
+            minimum : _int64 = 0;
+            if(minimums != null) { minimum = minimums!!.at(i); }
+            distributed : _int64 = remaining;
+            if(total_ratio > 0) {
+                distributed = ceil_div(used.at(i) * remaining, total_ratio);
+                if(distributed < minimum) { distributed = minimum; }
+            }
+            result.add(distributed);
+            total_ratio -= used.at(i);
+            remaining -= distributed;
+        }
+        return result;
+    }
+
+    /** `total` taken away from `values` by `ratios`, at most `maximums` each */
+    static def reduce(total: _int64, ratios: list<_int64>, maximums: list<_int64>, values: list<_int64>) : list<_int64> {
+        used := new list<_int64>();
+        for(i : _int64 = 0; i < ratios.size(); i++) {
+            if(maximums.at(i) == 0) { used.add(0); } else { used.add(ratios.at(i)); }
+        }
+        total_ratio : _int64 = 0;
+        foreach(r in used) { total_ratio += r; }
+        result := new list<_int64>();
+        if(total_ratio == 0) {
+            foreach(v in values) { result.add(v); }
+            return result;
+        }
+        remaining : _int64 = total;
+        for(i : _int64 = 0; i < used.size(); i++) {
+            r : _int64 = used.at(i);
+            if(r != 0 && total_ratio > 0) {
+                distributed : _int64 = round_half_even(r * remaining, total_ratio);
+                if(maximums.at(i) < distributed) { distributed = maximums.at(i); }
+                result.add(values.at(i) - distributed);
+                remaining -= distributed;
+                total_ratio -= r;
+            } else {
+                result.add(values.at(i));
+            }
+        }
+        return result;
+    }
+
+    /** a / b rounded up (a, b >= 0) */
+    private static def ceil_div(a: _int64, b: _int64) : _int64 {
+        if(b == 0) { return 0; }
+        q : _int64 = a / b;
+        if(q * b < a) { q++; }
+        return q;
+    }
+
+    /** a / b rounded to the nearest whole number, halves to the even one (Python's round) */
+    private static def round_half_even(a: _int64, b: _int64) : _int64 {
+        if(b == 0) { return 0; }
+        q : _int64 = a / b;
+        r : _int64 = a - q * b;
+        twice : _int64 = r * 2;
+        if(twice > b) { return q + 1; }
+        if(twice < b) { return q; }
+        if(q % 2 == 0) { return q; }
+        return q + 1;
+    }
+}
+
+/* ---------------------------------------------------------------- the block words */
+
+/** inside terminal.table { }: the title above the table */
+def title(words: string) : table {
+    return table.current().title(words);
+}
+
+/** inside terminal.table { }: the caption below the table */
+def caption(words: string) : table {
+    return table.current().caption(words);
+}
+
+/** inside terminal.table { }: one more column with this header; the column is returned for its settings */
+def column(header: string) : table_column {
+    return table.current().add_column(header);
+}
+
+/** inside terminal.table { }: a column with no header */
+def column() : table_column {
+    return table.current().add_column("");
+}
+
+/** inside terminal.table { }: one more row of cells; the row is returned for its settings */
+def row(cells: list<string>) : table_row {
+    return table.current().add_row(cells);
+}
+
+def row(a: string) : table_row {
+    items := new list<string>(); items.add(a);
+    return table.current().add_row(items);
+}
+
+def row(a: string, b: string) : table_row {
+    items := new list<string>(); items.add(a); items.add(b);
+    return table.current().add_row(items);
+}
+
+def row(a: string, b: string, c: string) : table_row {
+    items := new list<string>(); items.add(a); items.add(b); items.add(c);
+    return table.current().add_row(items);
+}
+
+def row(a: string, b: string, c: string, d: string) : table_row {
+    items := new list<string>(); items.add(a); items.add(b); items.add(c); items.add(d);
+    return table.current().add_row(items);
+}
+
+def row(a: string, b: string, c: string, d: string, e: string) : table_row {
+    items := new list<string>(); items.add(a); items.add(b); items.add(c); items.add(d); items.add(e);
+    return table.current().add_row(items);
+}
+
+def row(a: string, b: string, c: string, d: string, e: string, f: string) : table_row {
+    items := new list<string>(); items.add(a); items.add(b); items.add(c); items.add(d); items.add(e); items.add(f);
+    return table.current().add_row(items);
+}
+
+/** inside terminal.table { }: one more row of anything renderable (styled text, a rule, a panel) */
+def row_of(items: list<renderable>) : table_row {
+    return table.current().add_row(items);
+}
+
+/** inside terminal.table { }: a line under the last row */
+def section() {
+    table.current().add_section();
+}

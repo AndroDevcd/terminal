@@ -1,0 +1,179 @@
+mod terminal;
+
+import ( std.io, std.io.console )
+
+/**
+ * A spinner: a small animation that shows something is going on, with a label beside it.
+ *
+ *     s := terminal.spinner("Compiling").start();
+ *     ...
+ *     s.stop("done");                          // the line is cleared and "done" printed
+ *
+ *     terminal.spinner("Working").kind("dots2").style("green")
+ *     s.frame_at(1.5)                          // the text of the frame shown 1.5 s after the start (for tests)
+ *
+ * The animations are rich's set (class spinners, "dots" unless changed); start() redraws the line from a background
+ * thread at the animation's own rate while the output is a terminal, and prints the label once otherwise. The frame
+ * for a time is rich's (rich/spinner.py). Python's analogue is rich.spinner, Go's is briandowns/spinner.
+ */
+class spinner : renderable {
+    name : string = "dots";
+    frames : string[];
+    /** milliseconds per frame */
+    interval : _int64 = 80;
+    label : text;
+    look : style? = null;
+    rate : decimal = 1.0;
+    /** the time (seconds) the animation started at, or -1 */
+    start_time : decimal = -1;
+    frame_no_offset : decimal = 0;
+    private update_speed : decimal = 0;
+    private running : bool = false;
+    private runner : thread? = null;
+    private out : (string)()? = null;
+    private clock_source : ()(decimal)? = null;
+
+    spinner(label: string) {
+        self->label = new text(label);
+        frames = spinners.frames(name);
+        interval = spinners.interval(name);
+    }
+
+    /** the animation: one of spinners.names() ("dots", "line", "arc", "moon", ...). Throws illegal_argument_exception for an unknown one. */
+    def kind(animation: string) : self {
+        frames = spinners.frames(animation);
+        interval = spinners.interval(animation);
+        name = animation;
+        return self;
+    }
+
+    /** the label beside the animation */
+    def text(words: string) : self { label = new terminal#text(words); return self; }
+    def text(words: text) : self { label = words; return self; }
+    /** the style of the animation */
+    def style(look: style?) : self { self->look = look; return self; }
+    def style(words: string) : self { look = terminal#style.parse(words); return self; }
+    /** the speed factor (2 is twice as fast); while running it takes effect from the next frame */
+    def speed(factor: decimal) : self {
+        if(running || start_time >= 0) { update_speed = factor; } else { rate = factor; }
+        return self;
+    }
+    /** where the output goes (print by default) - for tests */
+    def output(sink: (string)()) : self { out = sink; return self; }
+    /** the clock (seconds) - for tests */
+    def clock(source: ()(decimal)) : self { clock_source = source; return self; }
+
+    private def now() : decimal {
+        if(clock_source != null) { return clock_source!!(); }
+        return nano_time().value / 1000000000.0;
+    }
+
+    private def write(text: string) {
+        if(out != null) { out!!(text); } else { print(text); }
+    }
+
+    /** the frame to show at `time` seconds (rich's Spinner.render): the animation alone, without the label */
+    def frame_at(time: decimal) : text {
+        if(start_time < 0) { start_time = time; }
+        frame_no : decimal = ((time - start_time) * rate) / (interval / 1000.0) + frame_no_offset;
+        index : _int64 = frame_no;
+        count : _int64 = sizeof(frames);
+        index = index % count;
+        if(index < 0) { index += count; }
+        frame := new terminal#text(frames[index], look);
+        if(update_speed != 0) {
+            frame_no_offset = frame_no;
+            start_time = time;
+            rate = update_speed;
+            update_speed = 0;
+        }
+        return frame;
+    }
+
+    /** the frame at `time` followed by the label */
+    def line_at(time: decimal) : text {
+        frame := frame_at(time);
+        if(!label.is_real()) { return frame; }
+        made := new terminal#text();
+        made.append_text(frame);
+        made.append(" ");
+        made.append_text(label);
+        return made;
+    }
+
+    override def render(options: render_options) : list<segment> {
+        return line_at(now()).render(options);
+    }
+
+    override def measure(options: render_options) : measurement {
+        return renderer.measure(line_at(0), options);
+    }
+
+    /** the animation starts: the line is redrawn from a background thread while the output is a terminal */
+    def start() : self {
+        if(running) { return self; }
+        running = true;
+        start_time = -1;
+        if(!terminal.is_interactive()) {
+            write(segments.to_string(label.render_segments("")) + "\n");
+            return self;
+        }
+        write(io_strings.from_char(27) + "[?25l");
+        draw();
+        me := self;
+        made := new thread("terminal spinner", 1, { args: object[] -> (int)
+            while(me.is_running()) {
+                thread.sleep(me.interval);
+                if(me.is_running()) { me.draw(); }
+            }
+            return 0;
+        });
+        runner = made;
+        made.start();
+        return self;
+    }
+
+    /** true between start() and stop() */
+    def is_running() : bool {
+        return running;
+    }
+
+    /** the line redrawn with the current frame */
+    def draw() {
+        lock(self) {
+            if(!running) { return; }
+            write("\r" + io_strings.from_char(27) + "[2K" + segments.to_string(line_at(now()).render_segments("")));
+        }
+    }
+
+    /** the animation stops; the line is cleared and `message` printed in its place (nothing for "") */
+    def stop(message: string) : self {
+        if(!running) { return self; }
+        lock(self) {
+            running = false;
+        }
+        if(terminal.is_interactive()) {
+            write("\r" + io_strings.from_char(27) + "[2K");
+            if(message.size() > 0) { write(message + "\n"); }
+            write(io_strings.from_char(27) + "[?25h");
+        } else if(message.size() > 0) {
+            write(message + "\n");
+        }
+        return self;
+    }
+
+    /** the animation stops and the line is cleared */
+    def stop() : self {
+        return stop("");
+    }
+
+    /** the spinner rendered at the terminal's width */
+    def render() : string {
+        return terminal.render(self);
+    }
+
+    /** the current frame printed */
+    def print() {
+        terminal.print(self);
+    }
+}

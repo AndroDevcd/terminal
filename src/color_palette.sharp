@@ -1,0 +1,45 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * The red, green and blue of the 256 palette colours, as rich's EIGHT_BIT_PALETTE has them: the 16 standard colours
+ * by table, then the 6 x 6 x 6 colour cube (0, 95, 135, 175, 215, 255 per component) and the 24 greys (8, 18, ... 238).
+ * Used to blend colours for the pulsing progress bar. Everything is static.
+ */
+class color_palette {
+    private static def level(index: _int64) : _int64 {
+        if(index == 0) { return 0; }
+        return 55 + index * 40;
+    }
+
+    /** palette colour `number` (0..255) as a true colour */
+    static def of(number: _int64) : color {
+        if(number < 16) {
+            when(number) {
+                0 -> { return color.rgb(0, 0, 0); }
+                1 -> { return color.rgb(128, 0, 0); }
+                2 -> { return color.rgb(0, 128, 0); }
+                3 -> { return color.rgb(128, 128, 0); }
+                4 -> { return color.rgb(0, 0, 128); }
+                5 -> { return color.rgb(128, 0, 128); }
+                6 -> { return color.rgb(0, 128, 128); }
+                7 -> { return color.rgb(192, 192, 192); }
+                8 -> { return color.rgb(128, 128, 128); }
+                9 -> { return color.rgb(255, 0, 0); }
+                10 -> { return color.rgb(0, 255, 0); }
+                11 -> { return color.rgb(255, 255, 0); }
+                12 -> { return color.rgb(0, 0, 255); }
+                13 -> { return color.rgb(255, 0, 255); }
+                14 -> { return color.rgb(0, 255, 255); }
+            }
+            return color.rgb(255, 255, 255);
+        }
+        if(number < 232) {
+            index : _int64 = number - 16;
+            return color.rgb(level(index / 36), level((index / 6) % 6), level(index % 6));
+        }
+        grey : _int64 = 8 + (number - 232) * 10;
+        return color.rgb(grey, grey, grey);
+    }
+}

@@ -1,0 +1,206 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * A box around some content, with a title in the top edge and a subtitle in the bottom one.
+ *
+ *     terminal.panel("Hello").title("greeting").print();
+ *     terminal.panel("Hello, World").fit().box(box.square()).padding(0).render()
+ *     terminal.panel(table).border_style("blue").width(40)
+ *
+ * The panel fills the width unless fit() is called; padding is (0, 1) unless changed. This is rich's Panel
+ * (rich/panel.py). Python's analogue is rich.panel, Go's lipgloss borders, Java has none in the standard library.
+ */
+class panel : renderable {
+    content : renderable;
+    frame : box;
+    title_text : text? = null;
+    title_align : string = "center";
+    subtitle_text : text? = null;
+    subtitle_align : string = "center";
+    /** false lets box characters stand that the old Windows console cannot draw */
+    safe_box : bool = true;
+    /** true: the whole width; false: as wide as the content */
+    expanding : bool = true;
+    look : style? = null;
+    border_look : style? = null;
+    /** a fixed width, or -1 */
+    fixed_width : _int64 = -1;
+    /** a fixed height, or -1 */
+    fixed_height : _int64 = -1;
+    pad_top : _int64 = 0;
+    pad_right : _int64 = 1;
+    pad_bottom : _int64 = 0;
+    pad_left : _int64 = 1;
+
+    panel(content: renderable) {
+        self->content = content;
+        frame = box.rounded();
+    }
+
+    /* ---------------------------------------------------------------- settings */
+
+    /** the title in the top edge */
+    def title(words: string) : self { title_text = new text(words); return self; }
+    def title(words: text) : self { title_text = words; return self; }
+    /** where the title stands: "left", "center" or "right" */
+    def title_aligned(how: string) : self { title_align = how; return self; }
+    /** the subtitle in the bottom edge */
+    def subtitle(words: string) : self { subtitle_text = new text(words); return self; }
+    def subtitle(words: text) : self { subtitle_text = words; return self; }
+    def subtitle_aligned(how: string) : self { subtitle_align = how; return self; }
+    /** the box style */
+    def box(style: box) : self { frame = style; return self; }
+    def box(name: string) : self { frame = terminal#box.named(name); return self; }
+    /** as wide as the content, not the room */
+    def fit() : self { expanding = false; return self; }
+    /** as wide as the room (the default) or as the content */
+    def expand(on: bool) : self { expanding = on; return self; }
+    /** a fixed width */
+    def width(cells: _int64) : self { fixed_width = cells; return self; }
+    /** a fixed height */
+    def height(lines: _int64) : self { fixed_height = lines; return self; }
+    /** the padding inside: top, right, bottom, left */
+    def padding(top: _int64, right: _int64, bottom: _int64, left: _int64) : self {
+        pad_top = top; pad_right = right; pad_bottom = bottom; pad_left = left; return self;
+    }
+    def padding(all: _int64) : self { return padding(all, all, all, all); }
+    def padding(vertical: _int64, horizontal: _int64) : self { return padding(vertical, horizontal, vertical, horizontal); }
+    /** the style of the whole panel */
+    def style(look: style?) : self { self->look = look; return self; }
+    def style(words: string) : self { look = terminal#style.parse(words); return self; }
+    /** the style of the box lines */
+    def border_style(look: style?) : self { border_look = look; return self; }
+    def border_style(words: string) : self { border_look = terminal#style.parse(words); return self; }
+    def safe(on: bool) : self { safe_box = on; return self; }
+
+    /* ---------------------------------------------------------------- rendering */
+
+    /** the title as rich prepares it: one line, never wrapped, a space on each side */
+    private def prepared(words: text?) : text? {
+        if(words == null || !words!!.is_real()) { return null; }
+        made := words!!.copy();
+        made.end = "";
+        made.set_plain(io_strings.replace_char(made.plain(), '\n', ' '));
+        made.no_wrap = 1;
+        made.expand_tabs();
+        made.pad(1);
+        return made;
+    }
+
+    /** `words` cut to `width` and filled up with `character` by `how`, the filling in `border` */
+    private def align_text(words: text, width: _int64, how: string, character: string, border: style) : text {
+        made := words.copy();
+        made.truncate(width);
+        excess : _int64 = width - made.cell_len();
+        if(made.whole != null) {
+            made.stylize(made.whole);
+        }
+        if(excess > 0) {
+            result := new text();
+            result.no_wrap = 1;
+            result.end = "";
+            if(how == "left") {
+                result.append_text(made);
+                result.append(code_points.repeat_text(character, excess), border);
+            } else if(how == "center") {
+                left_side : _int64 = excess / 2;
+                result.append(code_points.repeat_text(character, left_side), border);
+                result.append_text(made);
+                result.append(code_points.repeat_text(character, excess - left_side), border);
+            } else {
+                result.append(code_points.repeat_text(character, excess), border);
+                result.append_text(made);
+            }
+            return result;
+        }
+        return made;
+    }
+
+    override def render(options: render_options) : list<segment> {
+        inner : renderable = content;
+        if(pad_top != 0 || pad_right != 0 || pad_bottom != 0 || pad_left != 0) {
+            inner = new padding(content, pad_top, pad_right, pad_bottom, pad_left);
+        }
+        panel_style : style = terminal#style.none().combine(look);
+        border : style = panel_style.combine(border_look);
+        width : _int64 = options.max_width;
+        if(fixed_width >= 0 && fixed_width < width) { width = fixed_width; }
+        drawn := frame.substitute(options, safe_box);
+        title_words := prepared(title_text);
+        if(title_words != null) { title_words!!.stylize_before(border); }
+        child_width : _int64 = width - 2;
+        if(!expanding) {
+            child_width = renderer.measure(inner, options.update_width(width - 2)).maximum;
+        }
+        child_height : _int64 = fixed_height;
+        if(child_height < 0) { child_height = options.height; }
+        if(child_height > 0) { child_height -= 2; }
+        if(title_words != null) {
+            needed : _int64 = title_words!!.cell_len() + 2;
+            if(needed > child_width) { child_width = needed; }
+            if(child_width > options.max_width - 2) { child_width = options.max_width - 2; }
+        }
+        width = child_width + 2;
+        child_options := options.update_width(child_width).with_height(child_height);
+        lines := renderer.render_lines(inner, child_options, panel_style, true, false);
+        result := new list<segment>();
+        new_line := segment.line();
+        if(title_words == null || width <= 4) {
+            result.add(new segment(drawn.get_top(new _int64[] { width - 2 }), border));
+        } else {
+            aligned := align_text(title_words!!, width - 4, title_align, drawn.top, border);
+            result.add(new segment(drawn.top_left + drawn.top, border));
+            result.add_all(renderer.render(aligned, child_options.update_width(width - 4)));
+            result.add(new segment(drawn.top + drawn.top_right, border));
+        }
+        result.add(new_line);
+        line_start := new segment(drawn.mid_left, border);
+        line_end := new segment(drawn.mid_right, border);
+        foreach(line in lines) {
+            result.add(line_start);
+            result.add_all(line);
+            result.add(line_end);
+            result.add(new_line);
+        }
+        subtitle_words := prepared(subtitle_text);
+        if(subtitle_words != null) { subtitle_words!!.stylize_before(border); }
+        if(subtitle_words == null || width <= 4) {
+            result.add(new segment(drawn.get_bottom(new _int64[] { width - 2 }), border));
+        } else {
+            aligned := align_text(subtitle_words!!, width - 4, subtitle_align, drawn.bottom, border);
+            result.add(new segment(drawn.bottom_left + drawn.bottom, border));
+            result.add_all(renderer.render(aligned, child_options.update_width(width - 4)));
+            result.add(new segment(drawn.bottom + drawn.bottom_right, border));
+        }
+        result.add(new_line);
+        return result;
+    }
+
+    override def measure(options: render_options) : measurement {
+        if(fixed_width >= 0) { return new measurement(fixed_width, fixed_width); }
+        pad : _int64 = pad_left + pad_right;
+        things := new list<renderable>();
+        things.add(content);
+        title_words := prepared(title_text);
+        if(title_words != null) { things.add(title_words!! as renderable); }
+        width : _int64 = renderer.measure_all(things, options.update_width(options.max_width - pad - 2)).maximum + pad + 2;
+        return new measurement(width, width);
+    }
+
+    /** the panel rendered at the terminal's width, every line ending with "\n" */
+    def render() : string {
+        return terminal.render(self);
+    }
+
+    /** the panel rendered at `width` cells */
+    def render(width: _int64) : string {
+        return terminal.render(self, width);
+    }
+
+    /** the panel printed */
+    def print() {
+        terminal.print(self);
+    }
+}

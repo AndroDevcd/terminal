@@ -1,0 +1,187 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * The characters a table or a panel is drawn with: eight lines of four characters, as rich writes them
+ * (rich/box.py):
+ *
+ *     ┌─┬┐  top
+ *     │ ││  head
+ *     ├─┼┤  head_row   (under the header)
+ *     │ ││  mid
+ *     ├─┼┤  row        (between rows)
+ *     ├─┼┤  foot_row   (over the footer)
+ *     │ ││  foot
+ *     └─┴┘  bottom
+ *
+ * The styles are the static ones: box.rounded(), box.square(), box.heavy(), box.heavy_head() (the table's default),
+ * box.heavy_edge(), box.double_line(), box.double_edge(), box.simple(), box.simple_head(), box.simple_heavy(),
+ * box.minimal(), box.minimal_heavy_head(), box.minimal_double_head(), box.ascii(), box.ascii2(),
+ * box.ascii_double_head(), box.square_double_head(), box.horizontals(), box.markdown().
+ *
+ *     box.heavy().get_top(new _int64[] { 1, 2 })        "┏━┳━━┓"
+ *     box.rounded().get_row(widths, "foot", true)       "├──┼─┼───┤"
+ */
+class box {
+    top_left : string = ""; top : string = ""; top_divider : string = ""; top_right : string = "";
+    head_left : string = ""; head_vertical : string = ""; head_right : string = "";
+    head_row_left : string = ""; head_row_horizontal : string = ""; head_row_cross : string = ""; head_row_right : string = "";
+    mid_left : string = ""; mid_vertical : string = ""; mid_right : string = "";
+    row_left : string = ""; row_horizontal : string = ""; row_cross : string = ""; row_right : string = "";
+    foot_row_left : string = ""; foot_row_horizontal : string = ""; foot_row_cross : string = ""; foot_row_right : string = "";
+    foot_left : string = ""; foot_vertical : string = ""; foot_right : string = "";
+    bottom_left : string = ""; bottom : string = ""; bottom_divider : string = ""; bottom_right : string = "";
+    /** true when the box uses ASCII characters only */
+    is_ascii : bool = false;
+    /** the eight lines it was made from */
+    definition : string = "";
+    /** the name of the style ("rounded", ...) for substitutions */
+    name : string = "";
+
+    private static def one(points: _int64[], index: _int64) : string {
+        return code_points.to_string(points, index, index + 1);
+    }
+
+    /** a box from eight lines of four characters each, separated by "\n" */
+    box(definition: string, is_ascii: bool) {
+        self->definition = definition;
+        self->is_ascii = is_ascii;
+        lines := io_strings.split(definition, '\n');
+        if(lines.size() < 8) { throw new illegal_argument_exception("box: eight lines of four characters are needed"); }
+        l1 := code_points.of(lines.at(0)); l2 := code_points.of(lines.at(1)); l3 := code_points.of(lines.at(2)); l4 := code_points.of(lines.at(3));
+        l5 := code_points.of(lines.at(4)); l6 := code_points.of(lines.at(5)); l7 := code_points.of(lines.at(6)); l8 := code_points.of(lines.at(7));
+        top_left = one(l1, 0); top = one(l1, 1); top_divider = one(l1, 2); top_right = one(l1, 3);
+        head_left = one(l2, 0); head_vertical = one(l2, 2); head_right = one(l2, 3);
+        head_row_left = one(l3, 0); head_row_horizontal = one(l3, 1); head_row_cross = one(l3, 2); head_row_right = one(l3, 3);
+        mid_left = one(l4, 0); mid_vertical = one(l4, 2); mid_right = one(l4, 3);
+        row_left = one(l5, 0); row_horizontal = one(l5, 1); row_cross = one(l5, 2); row_right = one(l5, 3);
+        foot_row_left = one(l6, 0); foot_row_horizontal = one(l6, 1); foot_row_cross = one(l6, 2); foot_row_right = one(l6, 3);
+        foot_left = one(l7, 0); foot_vertical = one(l7, 2); foot_right = one(l7, 3);
+        bottom_left = one(l8, 0); bottom = one(l8, 1); bottom_divider = one(l8, 2); bottom_right = one(l8, 3);
+    }
+
+    private static def make(name: string, definition: string, is_ascii: bool) : box {
+        made := new box(definition, is_ascii);
+        made.name = name;
+        return made;
+    }
+
+    /** the eight lines */
+    def to_text() : string {
+        return definition;
+    }
+
+    /** the top edge over columns of the given widths */
+    def get_top(widths: _int64[]) : string {
+        buf := new char_buffer(64);
+        buf.append(top_left);
+        for(i : _int64 = 0; i < sizeof(widths); i++) {
+            buf.append(code_points.repeat_text(top, widths[i]));
+            if(i < sizeof(widths) - 1) { buf.append(top_divider); }
+        }
+        buf.append(top_right);
+        return buf.build();
+    }
+
+    /** a line between rows: `level` is "head" (under the header), "row", "foot" (over the footer) or "mid" (a blank row); `edge` adds the left and right characters. Throws illegal_argument_exception for another level. */
+    def get_row(widths: _int64[], level: string, edge: bool) : string {
+        left : string = ""; horizontal : string = ""; cross : string = ""; right : string = "";
+        if(level == "head") { left = head_row_left; horizontal = head_row_horizontal; cross = head_row_cross; right = head_row_right; }
+        else if(level == "row") { left = row_left; horizontal = row_horizontal; cross = row_cross; right = row_right; }
+        else if(level == "mid") { left = mid_left; horizontal = " "; cross = mid_vertical; right = mid_right; }
+        else if(level == "foot") { left = foot_row_left; horizontal = foot_row_horizontal; cross = foot_row_cross; right = foot_row_right; }
+        else { throw new illegal_argument_exception("box: the level must be 'head', 'row', 'mid' or 'foot', not \"" + level + "\""); }
+        buf := new char_buffer(64);
+        if(edge) { buf.append(left); }
+        for(i : _int64 = 0; i < sizeof(widths); i++) {
+            buf.append(code_points.repeat_text(horizontal, widths[i]));
+            if(i < sizeof(widths) - 1) { buf.append(cross); }
+        }
+        if(edge) { buf.append(right); }
+        return buf.build();
+    }
+
+    /** the bottom edge under columns of the given widths */
+    def get_bottom(widths: _int64[]) : string {
+        buf := new char_buffer(64);
+        buf.append(bottom_left);
+        for(i : _int64 = 0; i < sizeof(widths); i++) {
+            buf.append(code_points.repeat_text(bottom, widths[i]));
+            if(i < sizeof(widths) - 1) { buf.append(bottom_divider); }
+        }
+        buf.append(bottom_right);
+        return buf.build();
+    }
+
+    /** the box to draw with on this output: a plainer one on the old Windows console when `safe`, ASCII when only ASCII can be shown */
+    def substitute(options: render_options, safe: bool) : box {
+        result : box = self;
+        if(options.legacy_windows && safe) {
+            if(name == "rounded" || name == "heavy" || name == "heavy_edge" || name == "heavy_head") { result = square(); }
+            else if(name == "minimal_heavy_head") { result = minimal(); }
+            else if(name == "simple_heavy") { result = simple(); }
+        }
+        if(options.ascii_only && !result.is_ascii) { result = ascii(); }
+        return result;
+    }
+
+    /** the box without special characters for the header edge (for a table without a header) */
+    def plain_headed() : box {
+        if(name == "heavy_head" || name == "square_double_head") { return square(); }
+        if(name == "minimal_double_head" || name == "minimal_heavy_head") { return minimal(); }
+        if(name == "ascii_double_head") { return ascii2(); }
+        return self;
+    }
+
+    /** true when `other` is the same box */
+    def same(other: box) : bool {
+        return definition == other.definition;
+    }
+
+    static def ascii() : box { return make("ascii", "+--+\n| ||\n|-+|\n| ||\n|-+|\n|-+|\n| ||\n+--+\n", true); }
+    static def ascii2() : box { return make("ascii2", "+-++\n| ||\n+-++\n| ||\n+-++\n+-++\n| ||\n+-++\n", true); }
+    static def ascii_double_head() : box { return make("ascii_double_head", "+-++\n| ||\n+=++\n| ||\n+-++\n+-++\n| ||\n+-++\n", true); }
+    static def square() : box { return make("square", "┌─┬┐\n│ ││\n├─┼┤\n│ ││\n├─┼┤\n├─┼┤\n│ ││\n└─┴┘\n", false); }
+    static def square_double_head() : box { return make("square_double_head", "┌─┬┐\n│ ││\n╞═╪╡\n│ ││\n├─┼┤\n├─┼┤\n│ ││\n└─┴┘\n", false); }
+    static def minimal() : box { return make("minimal", "  ╷ \n  │ \n╶─┼╴\n  │ \n╶─┼╴\n╶─┼╴\n  │ \n  ╵ \n", false); }
+    static def minimal_heavy_head() : box { return make("minimal_heavy_head", "  ╷ \n  │ \n╺━┿╸\n  │ \n╶─┼╴\n╶─┼╴\n  │ \n  ╵ \n", false); }
+    static def minimal_double_head() : box { return make("minimal_double_head", "  ╷ \n  │ \n ═╪ \n  │ \n ─┼ \n ─┼ \n  │ \n  ╵ \n", false); }
+    static def simple() : box { return make("simple", "    \n    \n ── \n    \n    \n ── \n    \n    \n", false); }
+    static def simple_head() : box { return make("simple_head", "    \n    \n ── \n    \n    \n    \n    \n    \n", false); }
+    static def simple_heavy() : box { return make("simple_heavy", "    \n    \n ━━ \n    \n    \n ━━ \n    \n    \n", false); }
+    static def horizontals() : box { return make("horizontals", " ── \n    \n ── \n    \n ── \n ── \n    \n ── \n", false); }
+    static def rounded() : box { return make("rounded", "╭─┬╮\n│ ││\n├─┼┤\n│ ││\n├─┼┤\n├─┼┤\n│ ││\n╰─┴╯\n", false); }
+    static def heavy() : box { return make("heavy", "┏━┳┓\n┃ ┃┃\n┣━╋┫\n┃ ┃┃\n┣━╋┫\n┣━╋┫\n┃ ┃┃\n┗━┻┛\n", false); }
+    static def heavy_edge() : box { return make("heavy_edge", "┏━┯┓\n┃ │┃\n┠─┼┨\n┃ │┃\n┠─┼┨\n┠─┼┨\n┃ │┃\n┗━┷┛\n", false); }
+    static def heavy_head() : box { return make("heavy_head", "┏━┳┓\n┃ ┃┃\n┡━╇┩\n│ ││\n├─┼┤\n├─┼┤\n│ ││\n└─┴┘\n", false); }
+    static def double_line() : box { return make("double", "╔═╦╗\n║ ║║\n╠═╬╣\n║ ║║\n╠═╬╣\n╠═╬╣\n║ ║║\n╚═╩╝\n", false); }
+    static def double_edge() : box { return make("double_edge", "╔═╤╗\n║ │║\n╟─┼╢\n║ │║\n╟─┼╢\n╟─┼╢\n║ │║\n╚═╧╝\n", false); }
+    static def markdown() : box { return make("markdown", "    \n| ||\n|-||\n| ||\n|-||\n|-||\n| ||\n    \n", true); }
+
+    /** the box called `name` (the names of the static functions). Throws illegal_argument_exception for an unknown one. */
+    static def named(name: string) : box {
+        when(name) {
+            "ascii" -> { return ascii(); }
+            "ascii2" -> { return ascii2(); }
+            "ascii_double_head" -> { return ascii_double_head(); }
+            "square" -> { return square(); }
+            "square_double_head" -> { return square_double_head(); }
+            "minimal" -> { return minimal(); }
+            "minimal_heavy_head" -> { return minimal_heavy_head(); }
+            "minimal_double_head" -> { return minimal_double_head(); }
+            "simple" -> { return simple(); }
+            "simple_head" -> { return simple_head(); }
+            "simple_heavy" -> { return simple_heavy(); }
+            "horizontals" -> { return horizontals(); }
+            "rounded" -> { return rounded(); }
+            "heavy" -> { return heavy(); }
+            "heavy_edge" -> { return heavy_edge(); }
+            "heavy_head" -> { return heavy_head(); }
+            "double" -> { return double_line(); }
+            "double_edge" -> { return double_edge(); }
+            "markdown" -> { return markdown(); }
+        }
+        throw new illegal_argument_exception("box: no box style called \"" + name + "\"");
+    }
+}

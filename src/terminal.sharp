@@ -1,0 +1,312 @@
+mod terminal;
+
+import ( std.io, std.io.console, std.system, std.c )
+
+/**
+ * Tables, progress bars, spinners, trees, panels, rules, columns and styled text for the terminal - the renderers
+ * of Python's rich (MIT) in Sharp's shape. Everything renders to a string first and is printed last.
+ *
+ *     terminal.table {
+ *         title("Packages");
+ *         column("name"); column("version").centre(); column("size").right();
+ *         row("yaml", "0.1.3", "12 kB"); row("markdown", "0.1.0", "80 kB");
+ *     }.print();                                                   // or .render() : string, or .width(60)
+ *
+ *     p := terminal.progress("Downloading", total);                // one bar
+ *     p.advance(bytes); p.done();
+ *     terminal.progress { task("fetch", 10); task("build", 3) }.run { it -> it.advance("fetch", 1); ... }
+ *     s := terminal.spinner("Compiling").start(); ...; s.stop("done");
+ *     terminal.tree("src") { branch("index") { leaf("index_host.sharp") }; leaf("cli.sharp") }.print();
+ *     terminal.panel("Hello").title("greeting").print();
+ *     terminal.rule("Section").print();
+ *     println(terminal.text("error").red().bold() + " " + terminal.text("ok").green());
+ *
+ * Widths are measured in terminal cells (an East Asian wide character is two, a combining mark none), with rich's
+ * table (class cells). ANSI colour codes are written only when the output is a terminal, never when the environment
+ * variable NO_COLOR is set, and never after terminal.plain(); terminal.colors(true) forces them (for tests). The
+ * width is the terminal's (asked from the system: GetConsoleScreenBufferInfo on Windows, ioctl TIOCGWINSZ on Linux),
+ * or the environment variable COLUMNS when it is set, or 80; terminal.width(n) fixes it.
+ *
+ * Python's analogue is rich itself, Go's is lipgloss / bubbles, Java's is JLine with picocli's tables. Everything is static.
+ */
+@suppress("W1001")
+class terminal {
+    private static decided : bool = false;
+    private static tty : bool = true;
+    private static fixed_width : _int64 = -1;
+    private static fixed_height : _int64 = -1;
+
+    /** looks at the output once: a terminal or not, colours or not */
+    private static def decide() {
+        if(decided) { return; }
+        decided = true;
+        tty = terminal_probe.is_a_terminal();
+        if(!tty || environment.has("NO_COLOR")) {
+            ansi.set_enabled(false);
+        }
+    }
+
+    /** true when the output is a terminal (and control sequences such as a progress bar's redraw are written) */
+    static def is_interactive() : bool {
+        decide();
+        return tty;
+    }
+
+    /** say whether the output is a terminal, instead of asking the system */
+    static def interactive(on: bool) {
+        decided = true;
+        tty = on;
+        if(!on) { ansi.set_enabled(false); }
+    }
+
+    /** colours on or off from now on (true for a test that checks codes; false is what plain() does) */
+    static def colors(on: bool) {
+        decided = true;
+        ansi.set_enabled(on);
+    }
+
+    /** no colour codes from now on */
+    static def plain() {
+        colors(false);
+    }
+
+    /** true while colour codes are written */
+    static def colors_on() : bool {
+        decide();
+        return ansi.is_enabled();
+    }
+
+    /** the width in cells: the one set with width(n), else COLUMNS, else the terminal's, else 80 */
+    static def width() : _int64 {
+        if(fixed_width > 0) { return fixed_width; }
+        columns := environment.value("COLUMNS");
+        if(columns != null && io_strings.is_int(io_strings.trim(columns!!))) {
+            value : _int64 = io_strings.parse_number(io_strings.trim(columns!!));
+            if(value > 0) { return value; }
+        }
+        probed : _int64 = terminal_probe.width_cells();
+        if(probed > 0) { return probed; }
+        return 80;
+    }
+
+    /** the width every print and render uses from now on (0 to ask the terminal again) */
+    static def width(cells: _int64) {
+        fixed_width = cells;
+    }
+
+    /** the height in lines: the one set with height(n), else LINES, else the terminal's, else 25 */
+    static def height() : _int64 {
+        if(fixed_height > 0) { return fixed_height; }
+        lines := environment.value("LINES");
+        if(lines != null && io_strings.is_int(io_strings.trim(lines!!))) {
+            value : _int64 = io_strings.parse_number(io_strings.trim(lines!!));
+            if(value > 0) { return value; }
+        }
+        probed : _int64 = terminal_probe.height_lines();
+        if(probed > 0) { return probed; }
+        return 25;
+    }
+
+    /** the height every render uses from now on (0 to ask the terminal again) */
+    static def height(lines: _int64) {
+        fixed_height = lines;
+    }
+
+    /** `thing` rendered at the terminal's width: the text that print(thing) writes */
+    static def render(thing: renderable) : string {
+        decide();
+        return renderer.to_string(thing, width(), "");
+    }
+
+    /** `thing` rendered at `width` cells */
+    static def render(thing: renderable, width: _int64) : string {
+        decide();
+        return renderer.to_string(thing, width, "");
+    }
+
+    /** `thing` rendered at the terminal's width and justified "left", "center" or "right" in it */
+    static def render(thing: renderable, justify: string) : string {
+        decide();
+        return renderer.to_string(thing, width(), justify);
+    }
+
+    /** `thing` printed at the terminal's width */
+    static def print(thing: renderable) {
+        print(render(thing));
+    }
+
+    /** `thing` printed at the terminal's width, justified */
+    static def print(thing: renderable, justify: string) {
+        print(render(thing, justify));
+    }
+
+    /* ---------------------------------------------------------------- the things */
+
+    /** styled text */
+    static def text(plain: string) : text {
+        return new terminal#text(plain);
+    }
+
+    /** an empty table; add columns and rows with its functions */
+    static def table() : table {
+        return new terminal#table();
+    }
+
+    /** a table filled by the block: inside it title(), caption(), column(), row(), section() act on this table */
+    static def table(block: ()()) : table {
+        made := new terminal#table();
+        terminal#table.building.add(made);
+        block();
+        terminal#table.building.pop_last();
+        return made;
+    }
+
+    /** a panel around `content` */
+    static def panel(content: string) : panel {
+        return new terminal#panel(new terminal#text(content));
+    }
+
+    /** a panel around anything renderable */
+    static def panel(content: renderable) : panel {
+        return new terminal#panel(content);
+    }
+
+    /** a line across the terminal */
+    static def rule() : rule {
+        return new terminal#rule("");
+    }
+
+    /** a line across the terminal with `title` in it */
+    static def rule(title: string) : rule {
+        return new terminal#rule(title);
+    }
+
+    /** a tree with the root `label` */
+    static def tree(label: string) : tree {
+        return new terminal#tree(new terminal#text(label));
+    }
+
+    /** a tree with the root `label`, filled by the block: inside it branch() and leaf() add to this tree */
+    static def tree(label: string, block: ()()) : tree {
+        made := new terminal#tree(new terminal#text(label));
+        terminal#tree.building.add(made);
+        block();
+        terminal#tree.building.pop_last();
+        return made;
+    }
+
+    /** items laid out in columns */
+    static def columns(items: list<string>) : columns {
+        made := new terminal#columns();
+        foreach(item in items) { made.add(item); }
+        return made;
+    }
+
+    /** items laid out in columns, filled by the block: inside it item() adds to these columns */
+    static def columns(block: ()()) : columns {
+        made := new terminal#columns();
+        terminal#columns.building.add(made);
+        block();
+        terminal#columns.building.pop_last();
+        return made;
+    }
+
+    /** one progress bar called `description` with `total` steps, shown at once; advance() it and done() it */
+    static def progress(description: string, total: decimal) : progress {
+        made := new terminal#progress();
+        made.add_task(description, total);
+        made.start();
+        return made;
+    }
+
+    /** a progress display with the tasks the block adds (task(name, total)); run { it -> ... } shows it while the block works */
+    static def progress(block: ()()) : progress {
+        made := new terminal#progress();
+        terminal#progress.building.add(made);
+        block();
+        terminal#progress.building.pop_last();
+        return made;
+    }
+
+    /** a spinner with `label` beside it; start() shows it, stop() ends it */
+    static def spinner(label: string) : spinner {
+        return new terminal#spinner(label);
+    }
+}
+
+/**
+ * Asks the system whether the output is a terminal and how big it is: isatty / ioctl(TIOCGWINSZ) on Linux,
+ * GetConsoleMode / GetConsoleScreenBufferInfo on Windows. On other systems the answers are "no" and 0, and the
+ * class terminal falls back to COLUMNS and 80. Everything is static.
+ */
+class terminal_probe {
+    extern "unix:c" {
+        static def isatty(fd: c_int) : c_int;
+        static def ioctl(fd: c_int, request: c_ulong, into: _int8[]) : c_int;
+    }
+
+    extern "windows:kernel32" {
+        static def GetStdHandle(which: c_uint) : pointer;
+        static def GetConsoleMode(handle: pointer, into: _int8[]) : c_int;
+        static def GetConsoleScreenBufferInfo(handle: pointer, into: _int8[]) : c_int;
+    }
+
+    private static const std_output_handle : _int64 = 4294967285;
+    private static const tiocgwinsz_linux : _int64 = 21523;
+
+    private static def is_linux() : bool {
+        return io_strings.starts_with(platform_info.platform_id(), "linux");
+    }
+
+    private static def unsigned16(data: _int8[], at: _int64) : _int64 {
+        return (data[at] & 255) + (data[at + 1] & 255) * 256;
+    }
+
+    private static def signed16(data: _int8[], at: _int64) : _int64 {
+        value : _int64 = unsigned16(data, at);
+        if(value >= 32768) { return value - 65536; }
+        return value;
+    }
+
+    /** true when the standard output is a terminal */
+    static def is_a_terminal() : bool {
+        if(platform_info.is_windows()) {
+            handle : _int64 = GetStdHandle(std_output_handle);
+            if(handle == 0 || handle == -1) { return false; }
+            mode := new _int8[8];
+            return GetConsoleMode(handle, mode) != 0;
+        }
+        return isatty(1) != 0;
+    }
+
+    /** the window's size as an array columns, rows; 0, 0 when it cannot be asked */
+    private static def size() : _int64[] {
+        if(platform_info.is_windows()) {
+            handle : _int64 = GetStdHandle(std_output_handle);
+            if(handle == 0 || handle == -1) { return new _int64[] { 0, 0 }; }
+            info := new _int8[24];
+            if(GetConsoleScreenBufferInfo(handle, info) == 0) { return new _int64[] { 0, 0 }; }
+            // CONSOLE_SCREEN_BUFFER_INFO: dwSize (4), dwCursorPosition (4), wAttributes (2), srWindow (left, top, right, bottom as 16-bit)
+            left : _int64 = signed16(info, 10);
+            top : _int64 = signed16(info, 12);
+            right : _int64 = signed16(info, 14);
+            bottom : _int64 = signed16(info, 16);
+            return new _int64[] { right - left + 1, bottom - top + 1 };
+        }
+        if(!is_linux()) { return new _int64[] { 0, 0 }; }
+        winsize := new _int8[8];
+        if(ioctl(1, tiocgwinsz_linux, winsize) != 0) { return new _int64[] { 0, 0 }; }
+        // struct winsize: ws_row, ws_col, ws_xpixel, ws_ypixel, each 16-bit
+        return new _int64[] { unsigned16(winsize, 2), unsigned16(winsize, 0) };
+    }
+
+    /** the terminal's width in cells, or 0 */
+    static def width_cells() : _int64 {
+        return size()[0];
+    }
+
+    /** the terminal's height in lines, or 0 */
+    static def height_lines() : _int64 {
+        return size()[1];
+    }
+}

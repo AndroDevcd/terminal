@@ -1,0 +1,255 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * A tree: a label with children under it, drawn with guide lines.
+ *
+ *     terminal.tree("src") {
+ *         branch("index") { leaf("index_host.sharp"); leaf("index_store.sharp") };
+ *         leaf("cli.sharp");
+ *     }.print();
+ *
+ *     src
+ *     ├── index
+ *     │   ├── index_host.sharp
+ *     │   └── index_store.sharp
+ *     └── cli.sharp
+ *
+ * By hand: `t := terminal.tree("src"); child := t.add("index"); child.add("x")`. A bold guide style draws heavy
+ * lines, a double-underlined one double lines (rich's TREE_GUIDES); hide_root() leaves the root label out.
+ * This is rich's Tree (rich/tree.py).
+ */
+class tree : renderable {
+    /** the trees being filled by a block, innermost last */
+    static building : list<tree> = new list<tree>();
+
+    label : renderable;
+    look : style? = null;
+    guide_look : style? = null;
+    children : list<tree> = new list<tree>();
+    /** false hides the children */
+    expanded : bool = true;
+    /** true leaves the root label out */
+    root_hidden : bool = false;
+
+    tree(label: renderable) {
+        self->label = label;
+    }
+
+    /** the tree the block words act on. Throws illegal_state_exception outside a block. */
+    static def current() : tree {
+        if(building.size() == 0) { throw new illegal_state_exception("terminal: branch() and leaf() belong inside terminal.tree { }"); }
+        return building.last();
+    }
+
+    /** the style of this node's label (and its children's unless they say otherwise) */
+    def style(look: style?) : self { self->look = look; return self; }
+    def style(words: string) : self { look = terminal#style.parse(words); return self; }
+    /** the style of the guide lines from this node down */
+    def guide_style(look: style?) : self { guide_look = look; return self; }
+    def guide_style(words: string) : self { guide_look = terminal#style.parse(words); return self; }
+    /** the children shown or not */
+    def expand(on: bool) : self { expanded = on; return self; }
+    /** the root label left out */
+    def hide_root() : self { root_hidden = true; return self; }
+    def hide_root(on: bool) : self { root_hidden = on; return self; }
+
+    /** one more child with this label; the child is returned */
+    def add(label: string) : tree {
+        return add(new text(label) as renderable);
+    }
+
+    /** one more child with this label; the child is returned */
+    def add(label: renderable) : tree {
+        node := new tree(label);
+        node.look = look;
+        node.guide_look = guide_look;
+        children.add(node);
+        return node;
+    }
+
+    private static def guide_text(index: _int64, look: style, options: render_options) : string {
+        if(options.ascii_only) {
+            when(index) {
+                0 -> { return "    "; }
+                1 -> { return "|   "; }
+                2 -> { return "+-- "; }
+            }
+            return "`-- ";
+        }
+        kind : _int64 = 0;
+        if(look.has(style.bold_bit)) { kind = 1; } else if(look.has(style.underline2_bit)) { kind = 2; }
+        if(options.legacy_windows) { kind = 0; }
+        if(kind == 0) {
+            when(index) { 0 -> { return "    "; } 1 -> { return "│   "; } 2 -> { return "├── "; } }
+            return "└── ";
+        }
+        if(kind == 1) {
+            when(index) { 0 -> { return "    "; } 1 -> { return "┃   "; } 2 -> { return "┣━━ "; } }
+            return "┗━━ ";
+        }
+        when(index) { 0 -> { return "    "; } 1 -> { return "║   "; } 2 -> { return "╠══ "; } }
+        return "╚══ ";
+    }
+
+    private static def make_guide(index: _int64, look: style, options: render_options) : segment {
+        return new segment(guide_text(index, look, options), look);
+    }
+
+    private static def style_of(s: style?) : style {
+        if(s == null) { return terminal#style.none(); }
+        return s!!;
+    }
+
+    override def render(options: render_options) : list<segment> {
+        result := new list<segment>();
+        new_line := segment.line();
+        null_style := terminal#style.none();
+        remove_guide_styles := terminal#style.of().bold(false).underline2(false);
+        // the walk: a stack of (node list, position) pairs
+        node_lists := new list<list<tree> >();
+        positions := new list<_int64>();
+        root_list := new list<tree>();
+        root_list.add(self);
+        node_lists.add(root_list);
+        positions.add(0);
+        levels := new list<segment>();
+        levels.add(make_guide(1, style_of(guide_look), options));
+        guide_style_stack := new list<style>();
+        guide_style_stack.add(style_of(guide_look));
+        style_stack := new list<style>();
+        style_stack.add(style_of(look));
+        depth : _int64 = 0;
+        while(node_lists.size() > 0) {
+            current_list := node_lists.last();
+            position : _int64 = positions.last();
+            if(position >= current_list.size()) {
+                node_lists.pop_last();
+                positions.pop_last();
+                levels.pop_last();
+                if(levels.size() > 0) {
+                    guide_look_here := style_of(levels.last().look);
+                    levels.put(levels.size() - 1, make_guide(2, guide_look_here, options));
+                    guide_style_stack.pop_last();
+                    style_stack.pop_last();
+                }
+                continue;
+            }
+            node := current_list.at(position);
+            last : bool = position == current_list.size() - 1;
+            positions.put(positions.size() - 1, position + 1);
+            if(last) {
+                levels.put(levels.size() - 1, make_guide(3, style_of(levels.last().look), options));
+            }
+            node_guide_style : style = guide_style_stack.last().combine(node.guide_look);
+            node_style : style = style_stack.last().combine(node.look);
+            prefix := new list<segment>();
+            from : _int64 = 1;
+            if(root_hidden) { from = 2; }
+            for(i : _int64 = from; i < levels.size(); i++) { prefix.add(levels.at(i)); }
+            prefix_width : _int64 = 0;
+            foreach(p in prefix) { prefix_width += p.cell_length(); }
+            label_options := options.update_width(options.max_width - prefix_width).with_height(-1);
+            label_lines := renderer.render_lines(new styled(node.label, node_style), label_options, null, options.justify.size() > 0, false);
+            if(!(depth == 0 && root_hidden)) {
+                for(line_no : _int64 = 0; line_no < label_lines.size(); line_no++) {
+                    if(prefix.size() > 0) {
+                        result.add_all(segments.apply_style(prefix, node_style.background_style(), remove_guide_styles));
+                    }
+                    result.add_all(label_lines.at(line_no));
+                    result.add(new_line);
+                    if(line_no == 0 && prefix.size() > 0) {
+                        continued : _int64 = 1;
+                        if(last) { continued = 0; }
+                        prefix.put(prefix.size() - 1, make_guide(continued, style_of(prefix.last().look), options));
+                    }
+                }
+            }
+            if(node.expanded && node.children.size() > 0) {
+                continued : _int64 = 1;
+                if(last) { continued = 0; }
+                levels.put(levels.size() - 1, make_guide(continued, style_of(levels.last().look), options));
+                fork : _int64 = 2;
+                if(node.children.size() == 1) { fork = 3; }
+                levels.add(make_guide(fork, node_guide_style, options));
+                style_stack.add(style_stack.last().combine(node.look));
+                guide_style_stack.add(guide_style_stack.last().combine(node.guide_look));
+                node_lists.add(node.children);
+                positions.add(0);
+                depth++;
+            }
+        }
+        return result;
+    }
+
+    override def measure(options: render_options) : measurement {
+        minimum : _int64 = 0;
+        maximum : _int64 = 0;
+        node_lists := new list<list<tree> >();
+        positions := new list<_int64>();
+        root_list := new list<tree>();
+        root_list.add(self);
+        node_lists.add(root_list);
+        positions.add(0);
+        level : _int64 = 0;
+        while(node_lists.size() > 0) {
+            current_list := node_lists.last();
+            position : _int64 = positions.last();
+            if(position >= current_list.size()) {
+                node_lists.pop_last();
+                positions.pop_last();
+                level--;
+                continue;
+            }
+            node := current_list.at(position);
+            positions.put(positions.size() - 1, position + 1);
+            m := renderer.measure(node.label, options);
+            indent : _int64 = level * 4;
+            if(m.minimum + indent > minimum) { minimum = m.minimum + indent; }
+            if(m.maximum + indent > maximum) { maximum = m.maximum + indent; }
+            if(node.expanded && node.children.size() > 0) {
+                node_lists.add(node.children);
+                positions.add(0);
+                level++;
+            }
+        }
+        return new measurement(minimum, maximum);
+    }
+
+    /** the tree rendered at the terminal's width */
+    def render() : string {
+        return terminal.render(self);
+    }
+
+    /** the tree rendered at `width` cells */
+    def render(width: _int64) : string {
+        return terminal.render(self, width);
+    }
+
+    /** the tree printed */
+    def print() {
+        terminal.print(self);
+    }
+}
+
+/* ---------------------------------------------------------------- the block words */
+
+/** inside terminal.tree { }: a child with children of its own, added by the block */
+def branch(label: string, block: ()()) : tree {
+    node := tree.current().add(label);
+    tree.building.add(node);
+    block();
+    tree.building.pop_last();
+    return node;
+}
+
+/** inside terminal.tree { }: a child without children (yet); the node is returned */
+def branch(label: string) : tree {
+    return tree.current().add(label);
+}
+
+/** inside terminal.tree { }: a child without children; the node is returned */
+def leaf(label: string) : tree {
+    return tree.current().add(label);
+}

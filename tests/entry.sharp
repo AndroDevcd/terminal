@@ -1,0 +1,4 @@
+mod terminal_tests;
+
+/** the tests of the package: terminal.cells, terminal.style, terminal.text, terminal.segment, terminal.box, terminal.table, terminal.panel, terminal.rule, terminal.tree, terminal.columns, terminal.progress, terminal.spinner */
+tests "terminal" { }

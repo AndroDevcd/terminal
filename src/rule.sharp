@@ -1,0 +1,135 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * A line across the terminal, with a title in it when there is one.
+ *
+ *     terminal.rule("Section").print();            ───────── Section ─────────
+ *     terminal.rule().characters("=").render()
+ *     terminal.rule("Left").left().style("red")
+ *
+ * The line is bright green unless styled otherwise (rich's "rule.line"); a title too long for the width ends with
+ * "…". This is rich's Rule (rich/rule.py).
+ */
+class rule : renderable {
+    title_text : text;
+    /** the character(s) the line is drawn with */
+    chars : string = "─";
+    /** the style of the line */
+    look : style? = null;
+    /** what a printed rule ends with */
+    end : string = "\n";
+    /** "left", "center" or "right" */
+    how : string = "center";
+
+    rule(title: string) {
+        title_text = new text(title);
+        look = terminal#style.of().bright_green();
+    }
+
+    rule(title: text) {
+        title_text = title;
+        look = terminal#style.of().bright_green();
+    }
+
+    /** the characters the line is drawn with (repeated). Throws illegal_argument_exception when they take no cell. */
+    def characters(pattern: string) : self {
+        if(cells.cell_len(pattern) < 1) { throw new illegal_argument_exception("rule: the characters must take at least one cell"); }
+        chars = pattern;
+        return self;
+    }
+    /** the style of the line */
+    def style(look: style?) : self { self->look = look; return self; }
+    def style(words: string) : self { look = terminal#style.parse(words); return self; }
+    /** the title at the left end */
+    def left() : self { how = "left"; return self; }
+    /** the title in the middle (the default) */
+    def centre() : self { how = "center"; return self; }
+    def center() : self { how = "center"; return self; }
+    /** the title at the right end */
+    def right() : self { how = "right"; return self; }
+    /** where the title stands: "left", "center" or "right". Throws illegal_argument_exception for another word. */
+    def aligned(where: string) : self {
+        if(where != "left" && where != "center" && where != "right") {
+            throw new illegal_argument_exception("rule: expected \"left\", \"center\" or \"right\", not \"" + where + "\"");
+        }
+        how = where;
+        return self;
+    }
+    /** what a printed rule ends with */
+    def ends_with(what: string) : self { end = what; return self; }
+
+    private def rule_line(chars_len: _int64, width: _int64, characters: string) : text {
+        made := new text(code_points.repeat_text(characters, width / chars_len + 1), look);
+        made.truncate(width);
+        made.set_plain(cells.set_cell_size(made.plain(), width));
+        made.end = end;
+        return made;
+    }
+
+    override def render(options: render_options) : list<segment> {
+        width : _int64 = options.max_width;
+        characters : string = chars;
+        if(options.ascii_only && !chars.is_ascii()) { characters = "-"; }
+        chars_len : _int64 = cells.cell_len(characters);
+        if(!title_text.is_real()) {
+            return rule_line(chars_len, width, characters).render(options);
+        }
+        title_words := title_text.copy();
+        title_words.set_plain(io_strings.replace_char(title_words.plain(), '\n', ' '));
+        title_words.expand_tabs();
+        required_space : _int64 = 2;
+        if(how == "center") { required_space = 4; }
+        truncate_width : _int64 = width - required_space;
+        if(truncate_width < 0) { truncate_width = 0; }
+        if(truncate_width == 0) {
+            return rule_line(chars_len, width, characters).render(options);
+        }
+        rule_text := new text();
+        rule_text.end = end;
+        if(how == "center") {
+            title_words.truncate(truncate_width, "ellipsis", false);
+            side_width : _int64 = (width - title_words.cell_len()) / 2;
+            left_side := new text(code_points.repeat_text(characters, side_width / chars_len + 1));
+            left_side.truncate(side_width - 1);
+            right_length : _int64 = width - left_side.cell_len() - title_words.cell_len();
+            right_side := new text(code_points.repeat_text(characters, side_width / chars_len + 1));
+            right_side.truncate(right_length);
+            rule_text.append(left_side.plain() + " ", look);
+            rule_text.append_text(title_words);
+            rule_text.append(" " + right_side.plain(), look);
+        } else if(how == "left") {
+            title_words.truncate(truncate_width, "ellipsis", false);
+            rule_text.append_text(title_words);
+            rule_text.append(" ");
+            rule_text.append(code_points.repeat_text(characters, width - rule_text.cell_len()), look);
+        } else {
+            title_words.truncate(truncate_width, "ellipsis", false);
+            rule_text.append(code_points.repeat_text(characters, width - title_words.cell_len() - 1), look);
+            rule_text.append(" ");
+            rule_text.append_text(title_words);
+        }
+        rule_text.set_plain(cells.set_cell_size(rule_text.plain(), width));
+        return rule_text.render(options);
+    }
+
+    override def measure(options: render_options) : measurement {
+        return new measurement(1, 1);
+    }
+
+    /** the rule rendered at the terminal's width */
+    def render() : string {
+        return terminal.render(self);
+    }
+
+    /** the rule rendered at `width` cells */
+    def render(width: _int64) : string {
+        return terminal.render(self, width);
+    }
+
+    /** the rule printed */
+    def print() {
+        terminal.print(self);
+    }
+}

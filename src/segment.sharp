@@ -1,0 +1,423 @@
+mod terminal;
+
+import ( std.io, std.io.console )
+
+/**
+ * A piece of rendered output: some text and the style it is shown in, or a control sequence (cursor movement,
+ * which takes no cells). Everything renders to lists of segments first; the class segments turns them into the
+ * string that is printed, with ANSI codes while colours are on and without them otherwise.
+ *
+ *     new segment("Hello", style.of().bold())
+ *     segment.line()                              a line end
+ *     segment.control("\e[2K")                    a control sequence: zero cells wide, dropped when not a terminal
+ *     s.cell_length()                             the cells the text takes (0 for a control sequence)
+ *
+ * This is rich's Segment (rich/segment.py).
+ */
+class segment {
+    /** the text (may hold line ends) */
+    text : string = "";
+    /** how it looks, or null for plain */
+    look : style? = null;
+    /** true for a control sequence */
+    is_control : bool = false;
+
+    segment(text: string) {
+        self->text = text;
+    }
+
+    segment(text: string, look: style?) {
+        self->text = text;
+        self->look = look;
+    }
+
+    /** a line end */
+    static def line() : segment {
+        return new segment("\n");
+    }
+
+    /** a control sequence: written to the terminal, never counted */
+    static def control(sequence: string) : segment {
+        made := new segment(sequence);
+        made.is_control = true;
+        return made;
+    }
+
+    /** the number of cells the text takes (0 for a control sequence) */
+    def cell_length() : _int64 {
+        if(is_control) { return 0; }
+        return cells.cell_len(text);
+    }
+
+    /** true when this and `other` have the same text, style and kind */
+    def same(other: segment) : bool {
+        if(text != other.text || is_control != other.is_control) { return false; }
+        if(look == null && other.look == null) { return true; }
+        if(look == null) { return other.look!!.is_null(); }
+        if(other.look == null) { return look!!.is_null(); }
+        return look!!.same(other.look);
+    }
+
+    /**
+     * This segment cut at the cell `cut`: an array of two. When the cut falls inside a two-cell character, that character
+     * becomes a space on each side (rich's Segment.split_cells).
+     */
+    def split_cells(cut: _int64) : segment[] {
+        points := code_points.of(text);
+        if(cells.all_single_cell(points)) {
+            if(cut >= sizeof(points)) { return new segment[] { self, with_text("") }; }
+            return new segment[] { with_text(code_points.to_string(points, 0, cut)), with_text(code_points.to_string(points, cut, sizeof(points))) };
+        }
+        length : _int64 = cell_length();
+        if(cut >= length) { return new segment[] { self, with_text("") }; }
+        n : _int64 = sizeof(points);
+        pos : _int64 = 0;
+        if(length > 0) { pos = (cut * n) / length; }
+        while(true) {
+            before := code_points.slice(points, 0, pos);
+            cell_pos : _int64 = cells.cell_len(before);
+            out_by : _int64 = cell_pos - cut;
+            if(out_by == 0) {
+                return new segment[] { with_text(code_points.to_string(before)), with_text(code_points.to_string(points, pos, n)) };
+            }
+            if(out_by == -1 && pos < n && cells.width_of(points[pos]) == 2) {
+                return new segment[] { with_text(code_points.to_string(before) + " "), with_text(" " + code_points.to_string(points, pos + 1, n)) };
+            }
+            if(out_by == 1 && pos > 0 && cells.width_of(points[pos - 1]) == 2) {
+                return new segment[] { with_text(code_points.to_string(points, 0, pos - 1) + " "), with_text(" " + code_points.to_string(points, pos, n)) };
+            }
+            if(cell_pos < cut) { pos++; } else { pos--; }
+        }
+        return new segment[] { self, with_text("") };
+    }
+
+    /** a segment with the same style and kind but the text `new_text` */
+    def with_text(new_text: string) : segment {
+        made := new segment(new_text, look);
+        made.is_control = is_control;
+        return made;
+    }
+
+    /** a segment with the same text and kind but the style `new_look` */
+    def with_style(new_look: style?) : segment {
+        made := new segment(text, new_look);
+        made.is_control = is_control;
+        return made;
+    }
+}
+
+/**
+ * What is done with lists of segments: split them into lines, crop or pad a line to a width, shape a block of lines,
+ * lay a style over them, and write them out as one string. The functions are rich's (rich/segment.py), so a
+ * table or a panel built from them is the same text rich would print.
+ *
+ *     lines := segments.split_lines(rendered);                      list<list<segment>> without the "\n"
+ *     segments.adjust_line_length(line, 20, null, true)           cropped, or padded with spaces
+ *     segments.to_string(rendered)                                  the output text, ANSI codes while colours are on
+ *
+ * Everything is static.
+ */
+class segments {
+    /** a new line of segments */
+    static def new_line() : list<segment> {
+        return new list<segment>();
+    }
+
+    /** the lines of `items` (which may hold line ends anywhere): a list of lines without the "\n" */
+    static def split_lines(items: list<segment>) : list<list<segment> > {
+        lines := new list<list<segment> >();
+        line := new list<segment>();
+        foreach(item in items) {
+            if(!item.is_control && io_strings.index_of(item.text, '\n') >= 0) {
+                text := item.text;
+                while(text.size() > 0) {
+                    at : _int64 = io_strings.index_of(text, '\n');
+                    if(at < 0) {
+                        line.add(new segment(text, item.look));
+                        text = "";
+                    } else {
+                        if(at > 0) { line.add(new segment(io_strings.slice(text, 0, at), item.look)); }
+                        lines.add(line);
+                        line = new list<segment>();
+                        text = io_strings.slice_from(text, at + 1);
+                    }
+                }
+            } else {
+                line.add(item);
+            }
+        }
+        if(line.size() > 0) { lines.add(line); }
+        return lines;
+    }
+
+    /**
+     * The lines of `items`, each cropped or (when `pad`) padded to `length` cells; `pad_style` is the style of the
+     * padding; with `include_new_lines` every line but the last ends with a "\n" segment.
+     */
+    static def split_and_crop_lines(items: list<segment>, length: _int64, pad_style: style?, pad: bool, include_new_lines: bool) : list<list<segment> > {
+        lines := new list<list<segment> >();
+        line := new list<segment>();
+        foreach(item in items) {
+            if(!item.is_control && io_strings.index_of(item.text, '\n') >= 0) {
+                text := item.text;
+                while(text.size() > 0) {
+                    at : _int64 = io_strings.index_of(text, '\n');
+                    if(at < 0) {
+                        line.add(new segment(text, item.look));
+                        text = "";
+                    } else {
+                        if(at > 0) { line.add(new segment(io_strings.slice(text, 0, at), item.look)); }
+                        cropped := adjust_line_length(line, length, pad_style, pad);
+                        if(include_new_lines) { cropped.add(segment.line()); }
+                        lines.add(cropped);
+                        line = new list<segment>();
+                        text = io_strings.slice_from(text, at + 1);
+                    }
+                }
+            } else {
+                line.add(item);
+            }
+        }
+        if(line.size() > 0) { lines.add(adjust_line_length(line, length, pad_style, pad)); }
+        return lines;
+    }
+
+    /** the cells a line takes (control sequences count 0) */
+    static def get_line_length(line: list<segment>) : _int64 {
+        total : _int64 = 0;
+        foreach(item in line) { total += item.cell_length(); }
+        return total;
+    }
+
+    /** `line` cropped to `length` cells, or (when `pad`) padded with spaces in `pad_style` up to it */
+    static def adjust_line_length(line: list<segment>, length: _int64, pad_style: style?, pad: bool) : list<segment> {
+        line_length : _int64 = get_line_length(line);
+        result := new list<segment>();
+        if(line_length < length) {
+            result.add_all(line);
+            if(pad) { result.add(new segment(code_points.spaces(length - line_length), pad_style)); }
+            return result;
+        }
+        if(line_length > length) {
+            used : _int64 = 0;
+            foreach(item in line) {
+                item_length : _int64 = item.cell_length();
+                if(used + item_length < length || item.is_control) {
+                    result.add(item);
+                    used += item_length;
+                } else {
+                    result.add(new segment(cells.set_cell_size(item.text, length - used), item.look));
+                    break;
+                }
+            }
+            return result;
+        }
+        result.add_all(line);
+        return result;
+    }
+
+    /** the width (longest line) and height of `lines`: an array of two */
+    static def get_shape(lines: list<list<segment> >) : _int64[] {
+        widest : _int64 = 0;
+        foreach(line in lines) {
+            w : _int64 = get_line_length(line);
+            if(w > widest) { widest = w; }
+        }
+        return new _int64[] { widest, lines.size() };
+    }
+
+    /** `lines` with every line adjusted to `width` cells and padded with blank lines to `height` (0 for no change) */
+    static def set_shape(lines: list<list<segment> >, width: _int64, height: _int64, pad_style: style?, new_lines: bool) : list<list<segment> > {
+        wanted : _int64 = height;
+        if(wanted <= 0) { wanted = lines.size(); }
+        result := new list<list<segment> >();
+        foreach(line in lines) {
+            result.add(adjust_line_length(line, width, pad_style, true));
+        }
+        while(result.size() < wanted) {
+            blank := new list<segment>();
+            if(new_lines) { blank.add(new segment(code_points.spaces(width) + "\n", pad_style)); }
+            else { blank.add(new segment(code_points.spaces(width), pad_style)); }
+            result.add(blank);
+        }
+        return result;
+    }
+
+    private static def blank_line(width: _int64, pad_style: style?, new_lines: bool) : list<segment> {
+        blank := new list<segment>();
+        if(new_lines) { blank.add(new segment(code_points.spaces(width) + "\n", pad_style)); }
+        else { blank.add(new segment(code_points.spaces(width), pad_style)); }
+        return blank;
+    }
+
+    /** `lines` with blank lines added below up to `height` */
+    static def align_top(lines: list<list<segment> >, width: _int64, height: _int64, pad_style: style?, new_lines: bool) : list<list<segment> > {
+        result := new list<list<segment> >();
+        extra : _int64 = height - lines.size();
+        if(extra == 0) { result.add_all(lines); return result; }
+        for(i : _int64 = 0; i < lines.size() && i < height; i++) { result.add(lines.at(i)); }
+        for(i : _int64 = 0; i < extra; i++) { result.add(blank_line(width, pad_style, new_lines)); }
+        return result;
+    }
+
+    /** `lines` with blank lines added above up to `height` */
+    static def align_bottom(lines: list<list<segment> >, width: _int64, height: _int64, pad_style: style?, new_lines: bool) : list<list<segment> > {
+        result := new list<list<segment> >();
+        extra : _int64 = height - lines.size();
+        if(extra == 0) { result.add_all(lines); return result; }
+        for(i : _int64 = 0; i < extra; i++) { result.add(blank_line(width, pad_style, new_lines)); }
+        for(i : _int64 = 0; i < lines.size() && i < height; i++) { result.add(lines.at(i)); }
+        return result;
+    }
+
+    /** `lines` with blank lines shared above and below up to `height` */
+    static def align_middle(lines: list<list<segment> >, width: _int64, height: _int64, pad_style: style?, new_lines: bool) : list<list<segment> > {
+        result := new list<list<segment> >();
+        extra : _int64 = height - lines.size();
+        if(extra == 0) { result.add_all(lines); return result; }
+        top : _int64 = extra / 2;
+        bottom : _int64 = extra - top;
+        for(i : _int64 = 0; i < top; i++) { result.add(blank_line(width, pad_style, new_lines)); }
+        for(i : _int64 = 0; i < lines.size() && i < height; i++) { result.add(lines.at(i)); }
+        for(i : _int64 = 0; i < bottom; i++) { result.add(blank_line(width, pad_style, new_lines)); }
+        return result;
+    }
+
+    /** every segment with `base` under its own style and `post` over it (either may be null); control sequences keep no style */
+    static def apply_style(items: list<segment>, under: style?, post: style?) : list<segment> {
+        if((under == null || under!!.is_null()) && (post == null || post!!.is_null())) { return items; }
+        result := new list<segment>();
+        foreach(item in items) {
+            if(item.is_control) {
+                result.add(item.with_style(null));
+                continue;
+            }
+            look : style? = item.look;
+            if(under != null && !under!!.is_null()) {
+                look = under!!.combine(look);
+            }
+            if(post != null && !post!!.is_null()) {
+                if(look == null) { look = post; } else { look = look!!.combine(post); }
+            }
+            result.add(item.with_style(look));
+        }
+        return result;
+    }
+
+    /** every segment with `base` under its own style */
+    static def apply_style(items: list<segment>, under: style?) : list<segment> {
+        return apply_style(items, under, null);
+    }
+
+    /** neighbouring segments with the same style joined into one */
+    static def simplify(items: list<segment>) : list<segment> {
+        result := new list<segment>();
+        if(items.size() == 0) { return result; }
+        last : segment = items.at(0);
+        for(i : _int64 = 1; i < items.size(); i++) {
+            item := items.at(i);
+            same_style : bool = (last.look == null && item.look == null) || (last.look != null && last.look!!.same(item.look))
+                || (last.look == null && item.look != null && item.look!!.is_null()) || (item.look == null && last.look != null && last.look!!.is_null());
+            if(same_style && !item.is_control && !last.is_control) {
+                last = new segment(last.text + item.text, last.look);
+            } else {
+                result.add(last);
+                last = item;
+            }
+        }
+        result.add(last);
+        return result;
+    }
+
+    /** every segment without its style */
+    static def strip_styles(items: list<segment>) : list<segment> {
+        result := new list<segment>();
+        foreach(item in items) { result.add(item.with_style(null)); }
+        return result;
+    }
+
+    /** `items` cut at the cell positions `cuts` (rising): one list of segments per piece (rich's Segment.divide) */
+    static def divide(items: list<segment>, cuts: list<_int64>) : list<list<segment> > {
+        result := new list<list<segment> >();
+        if(cuts.size() == 0) { return result; }
+        cut_index : _int64 = 0;
+        cut : _int64 = cuts.at(0);
+        while(cut == 0) {
+            result.add(new list<segment>());
+            cut_index++;
+            if(cut_index >= cuts.size()) { return result; }
+            cut = cuts.at(cut_index);
+        }
+        piece := new list<segment>();
+        pos : _int64 = 0;
+        foreach(start_item in items) {
+            item : segment = start_item;
+            while(item.text.size() > 0) {
+                end_pos : _int64 = pos;
+                if(!item.is_control) { end_pos = pos + cells.cell_len(item.text); }
+                if(end_pos < cut) {
+                    piece.add(item);
+                    pos = end_pos;
+                    break;
+                }
+                if(end_pos == cut) {
+                    piece.add(item);
+                    result.add(piece);
+                    piece = new list<segment>();
+                    pos = end_pos;
+                    cut_index++;
+                    if(cut_index >= cuts.size()) { return result; }
+                    cut = cuts.at(cut_index);
+                    break;
+                }
+                halves := item.split_cells(cut - pos);
+                piece.add(halves[0]);
+                item = halves[1];
+                result.add(piece);
+                piece = new list<segment>();
+                pos = cut;
+                cut_index++;
+                if(cut_index >= cuts.size()) {
+                    return result;
+                }
+                cut = cuts.at(cut_index);
+            }
+        }
+        result.add(piece);
+        return result;
+    }
+
+    /** the output text of `items`: each styled segment between its ANSI codes while colours are on, control sequences only on a terminal */
+    static def to_string(items: list<segment>) : string {
+        buf := new char_buffer(256);
+        foreach(item in items) {
+            if(item.is_control) {
+                if(terminal.is_interactive()) { buf.append(item.text); }
+            } else if(item.look != null) {
+                buf.append(item.look!!.render(item.text));
+            } else {
+                buf.append(item.text);
+            }
+        }
+        return buf.build();
+    }
+
+    /** the output text of `lines`, a "\n" after every line */
+    static def lines_to_string(lines: list<list<segment> >) : string {
+        buf := new char_buffer(256);
+        foreach(line in lines) {
+            buf.append(to_string(line));
+            buf.append("\n");
+        }
+        return buf.build();
+    }
+
+    /** the plain text of `items`: no codes, control sequences left out */
+    static def plain_text(items: list<segment>) : string {
+        buf := new char_buffer(256);
+        foreach(item in items) {
+            if(!item.is_control) { buf.append(item.text); }
+        }
+        return buf.build();
+    }
+}
