@@ -26,13 +26,13 @@ class panel : renderable {
     look : style? = null;
     border_look : style? = null;
     /** a fixed width, or -1 */
-    fixed_width : _int64 = -1;
+    fixed_width : long = -1;
     /** a fixed height, or -1 */
-    fixed_height : _int64 = -1;
-    pad_top : _int64 = 0;
-    pad_right : _int64 = 1;
-    pad_bottom : _int64 = 0;
-    pad_left : _int64 = 1;
+    fixed_height : long = -1;
+    pad_top : long = 0;
+    pad_right : long = 1;
+    pad_bottom : long = 0;
+    pad_left : long = 1;
 
     panel(content: renderable) {
         self->content = content;
@@ -58,15 +58,15 @@ class panel : renderable {
     /** as wide as the room (the default) or as the content */
     def expand(on: bool) : self { expanding = on; return self; }
     /** a fixed width */
-    def width(cells: _int64) : self { fixed_width = cells; return self; }
+    def width(cells: long) : self { fixed_width = cells; return self; }
     /** a fixed height */
-    def height(lines: _int64) : self { fixed_height = lines; return self; }
+    def height(lines: long) : self { fixed_height = lines; return self; }
     /** the padding inside: top, right, bottom, left */
-    def padding(top: _int64, right: _int64, bottom: _int64, left: _int64) : self {
+    def padding(top: long, right: long, bottom: long, left: long) : self {
         pad_top = top; pad_right = right; pad_bottom = bottom; pad_left = left; return self;
     }
-    def padding(all: _int64) : self { return padding(all, all, all, all); }
-    def padding(vertical: _int64, horizontal: _int64) : self { return padding(vertical, horizontal, vertical, horizontal); }
+    def padding(all: long) : self { return padding(all, all, all, all); }
+    def padding(vertical: long, horizontal: long) : self { return padding(vertical, horizontal, vertical, horizontal); }
     /** the style of the whole panel */
     def style(look: style?) : self { self->look = look; return self; }
     def style(words: string) : self { look = terminal#style.parse(words); return self; }
@@ -90,10 +90,10 @@ class panel : renderable {
     }
 
     /** `words` cut to `width` and filled up with `character` by `how`, the filling in `border` */
-    private def align_text(words: text, width: _int64, how: string, character: string, border: style) : text {
+    private def align_text(words: text, width: long, how: string, character: string, border: style) : text {
         made := words.copy();
         made.truncate(width);
-        excess : _int64 = width - made.cell_len();
+        excess : long = width - made.cell_len();
         if(made.whole != null) {
             made.stylize(made.whole);
         }
@@ -105,7 +105,7 @@ class panel : renderable {
                 result.append_text(made);
                 result.append(code_points.repeat_text(character, excess), border);
             } else if(how == "center") {
-                left_side : _int64 = excess / 2;
+                left_side : long = excess / 2;
                 result.append(code_points.repeat_text(character, left_side), border);
                 result.append_text(made);
                 result.append(code_points.repeat_text(character, excess - left_side), border);
@@ -125,20 +125,20 @@ class panel : renderable {
         }
         panel_style : style = terminal#style.none().combine(look);
         border : style = panel_style.combine(border_look);
-        width : _int64 = options.max_width;
+        width : long = options.max_width;
         if(fixed_width >= 0 && fixed_width < width) { width = fixed_width; }
         drawn := frame.substitute(options, safe_box);
         title_words := prepared(title_text);
         if(title_words != null) { title_words!!.stylize_before(border); }
-        child_width : _int64 = width - 2;
+        child_width : long = width - 2;
         if(!expanding) {
             child_width = renderer.measure(inner, options.update_width(width - 2)).maximum;
         }
-        child_height : _int64 = fixed_height;
+        child_height : long = fixed_height;
         if(child_height < 0) { child_height = options.height; }
         if(child_height > 0) { child_height -= 2; }
         if(title_words != null) {
-            needed : _int64 = title_words!!.cell_len() + 2;
+            needed : long = title_words!!.cell_len() + 2;
             if(needed > child_width) { child_width = needed; }
             if(child_width > options.max_width - 2) { child_width = options.max_width - 2; }
         }
@@ -148,7 +148,7 @@ class panel : renderable {
         result := new list<segment>();
         new_line := segment.line();
         if(title_words == null || width <= 4) {
-            result.add(new segment(drawn.get_top(new _int64[] { width - 2 }), border));
+            result.add(new segment(drawn.get_top(new long[] { width - 2 }), border));
         } else {
             aligned := align_text(title_words!!, width - 4, title_align, drawn.top, border);
             result.add(new segment(drawn.top_left + drawn.top, border));
@@ -167,7 +167,7 @@ class panel : renderable {
         subtitle_words := prepared(subtitle_text);
         if(subtitle_words != null) { subtitle_words!!.stylize_before(border); }
         if(subtitle_words == null || width <= 4) {
-            result.add(new segment(drawn.get_bottom(new _int64[] { width - 2 }), border));
+            result.add(new segment(drawn.get_bottom(new long[] { width - 2 }), border));
         } else {
             aligned := align_text(subtitle_words!!, width - 4, subtitle_align, drawn.bottom, border);
             result.add(new segment(drawn.bottom_left + drawn.bottom, border));
@@ -180,12 +180,12 @@ class panel : renderable {
 
     override def measure(options: render_options) : measurement {
         if(fixed_width >= 0) { return new measurement(fixed_width, fixed_width); }
-        pad : _int64 = pad_left + pad_right;
+        pad : long = pad_left + pad_right;
         things := new list<renderable>();
         things.add(content);
         title_words := prepared(title_text);
         if(title_words != null) { things.add(title_words!! as renderable); }
-        width : _int64 = renderer.measure_all(things, options.update_width(options.max_width - pad - 2)).maximum + pad + 2;
+        width : long = renderer.measure_all(things, options.update_width(options.max_width - pad - 2)).maximum + pad + 2;
         return new measurement(width, width);
     }
 
@@ -195,7 +195,7 @@ class panel : renderable {
     }
 
     /** the panel rendered at `width` cells */
-    def render(width: _int64) : string {
+    def render(width: long) : string {
         return terminal.render(self, width);
     }
 

@@ -41,14 +41,14 @@ def three(a: segment, b: segment, c: segment) : list<segment> {
     made := new list<segment>(); made.add(a); made.add(b); made.add(c); return made;
 }
 
-def cuts(a: _int64) : list<_int64> { made := new list<_int64>(); made.add(a); return made; }
-def cuts(a: _int64, b: _int64) : list<_int64> { made := new list<_int64>(); made.add(a); made.add(b); return made; }
-def cuts(a: _int64, b: _int64, c: _int64) : list<_int64> { made := new list<_int64>(); made.add(a); made.add(b); made.add(c); return made; }
+def cuts(a: long) : list<long> { made := new list<long>(); made.add(a); return made; }
+def cuts(a: long, b: long) : list<long> { made := new list<long>(); made.add(a); made.add(b); return made; }
+def cuts(a: long, b: long, c: long) : list<long> { made := new list<long>(); made.add(a); made.add(b); made.add(c); return made; }
 
 /** one row of split_cells: the text, the cut, the two expected parts */
 class cut_row {
-    name : string; text : string; at : _int64; left : string; right : string;
-    cut_row(text: string, at: _int64, left: string, right: string) {
+    name : string; text : string; at : long; left : string; right : string;
+    cut_row(text: string, at: long, left: string, right: string) {
         self->name = text + " at " + io_strings.int_to_string(at); self->text = text; self->at = at; self->left = left; self->right = right;
     }
 }
@@ -151,7 +151,7 @@ tests "terminal.segment" {
 
     test "divide cuts segments at cell positions" {
         items := two(seg("Hello", bold()), seg(" World!", italic()));
-        expect(segments.divide(items, new list<_int64>()).size()).should_be(0);
+        expect(segments.divide(items, new list<long>()).size()).should_be(0);
         expect(lines_text(segments.divide(new list<segment>(), cuts(1)))).should_be("[]");
         expect(lines_text(segments.divide(items, cuts(1)))).should_be("[\"H\"{bold}]");
         expect(lines_text(segments.divide(items, cuts(1, 2)))).should_be("[\"H\"{bold}] / [\"e\"{bold}]");
@@ -195,10 +195,10 @@ tests "terminal.segment" {
             times("早", 20), times("A", 20)
         };
         failures := new list<string>();
-        for(t : _int64 = 0; t < sizeof(texts); t++) {
+        for(t : long = 0; t < sizeof(texts); t++) {
             whole := seg(texts[t]);
-            total : _int64 = whole.cell_length();
-            for(position : _int64 = 0; position <= total; position++) {
+            total : long = whole.cell_length();
+            for(position : long = 0; position <= total; position++) {
                 parts := whole.split_cells(position);
                 if(cells.cell_len(parts[0].text) != position || cells.cell_len(parts[1].text) != total - position) {
                     failures.add("text " + io_strings.int_to_string(t) + " at " + io_strings.int_to_string(position));

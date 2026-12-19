@@ -9,8 +9,8 @@ import ( std.testing, std.io, terminal, terminal_tests_support )
 
 /** one row of split_text: text, the cell position, the two expected parts */
 class split_row {
-    name : string; text : string; at : _int64; left : string; right : string;
-    split_row(name: string, text: string, at: _int64, left: string, right: string) {
+    name : string; text : string; at : long; left : string; right : string;
+    split_row(name: string, text: string, at: long, left: string, right: string) {
         self->name = name; self->text = text; self->at = at; self->left = left; self->right = right;
     }
 }
@@ -53,7 +53,7 @@ def split_rows() : list<split_row> {
 /** the spans of split_graphemes as "(start,end,len) (start,end,len)" */
 def spans_text(spans: grapheme_spans) : string {
     parts := new list<string>();
-    for(i : _int64 = 0; i < spans.count; i++) {
+    for(i : long = 0; i < spans.count; i++) {
         parts.add("(" + io_strings.int_to_string(spans.starts[i]) + "," + io_strings.int_to_string(spans.ends[i]) + "," + io_strings.int_to_string(spans.lengths[i]) + ")");
     }
     return io_strings.join(parts, " ");
@@ -61,30 +61,30 @@ def spans_text(spans: grapheme_spans) : string {
 
 /** one row of split_graphemes: the text, the expected spans, the expected total */
 class grapheme_row {
-    name : string; text : string; spans : string; total : _int64;
-    grapheme_row(name: string, text: string, spans: string, total: _int64) {
+    name : string; text : string; spans : string; total : long;
+    grapheme_row(name: string, text: string, spans: string, total: long) {
         self->name = name; self->text = text; self->spans = spans; self->total = total;
     }
 }
 
 def grapheme_rows() : list<grapheme_row> {
     rows := new list<grapheme_row>();
-    esc_char := chars(new _int64[] { 27 });
-    vs16 := chars(new _int64[] { 0xFE0F });
-    zwj := chars(new _int64[] { 0x200D });
+    esc_char := chars(new long[] { 27 });
+    vs16 := chars(new long[] { 0xFE0F });
+    zwj := chars(new long[] { 0x200D });
     rows.add(new grapheme_row("empty", "", "", 0));
     rows.add(new grapheme_row("a", "a", "(0,1,1)", 1));
     rows.add(new grapheme_row("ab", "ab", "(0,1,1) (1,2,1)", 2));
     rows.add(new grapheme_row("poo", poo(), "(0,1,2)", 2));
-    rows.add(new grapheme_row("wasabi", chars(new _int64[] { 0x308F, 0x3055, 0x3073 }), "(0,1,2) (1,2,2) (2,3,2)", 6));
+    rows.add(new grapheme_row("wasabi", chars(new long[] { 0x308F, 0x3055, 0x3073 }), "(0,1,2) (1,2,2) (2,3,2)", 6));
     rows.add(new grapheme_row("mechanic", mechanic(), "(0,3,2)", 2));
     rows.add(new grapheme_row("a mechanic", "a" + mechanic(), "(0,1,1) (1,4,2)", 3));
     rows.add(new grapheme_row("a mechanic b", "a" + mechanic() + "b", "(0,1,1) (1,4,2) (4,5,1)", 4));
-    rows.add(new grapheme_row("down arrow", chars(new _int64[] { 0x2B07 }), "(0,1,1)", 1));
-    rows.add(new grapheme_row("down arrow with vs16", chars(new _int64[] { 0x2B07, 0xFE0F }), "(0,2,2)", 2));
-    rows.add(new grapheme_row("recycle", chars(new _int64[] { 0x267B }), "(0,1,1)", 1));
-    rows.add(new grapheme_row("recycle with vs16", chars(new _int64[] { 0x267B, 0xFE0F }), "(0,2,2)", 2));
-    rows.add(new grapheme_row("recycle twice, one with vs16", chars(new _int64[] { 0x267B, 0x267B, 0xFE0F }), "(0,1,1) (1,3,2)", 3));
+    rows.add(new grapheme_row("down arrow", chars(new long[] { 0x2B07 }), "(0,1,1)", 1));
+    rows.add(new grapheme_row("down arrow with vs16", chars(new long[] { 0x2B07, 0xFE0F }), "(0,2,2)", 2));
+    rows.add(new grapheme_row("recycle", chars(new long[] { 0x267B }), "(0,1,1)", 1));
+    rows.add(new grapheme_row("recycle with vs16", chars(new long[] { 0x267B, 0xFE0F }), "(0,2,2)", 2));
+    rows.add(new grapheme_row("recycle twice, one with vs16", chars(new long[] { 0x267B, 0x267B, 0xFE0F }), "(0,1,1) (1,3,2)", 3));
     rows.add(new grapheme_row("one escape", esc_char, "(0,1,0)", 0));
     rows.add(new grapheme_row("two escapes", esc_char + esc_char, "(0,2,0)", 0));
     rows.add(new grapheme_row("vs16 alone", vs16, "(0,1,0)", 0));
@@ -104,9 +104,9 @@ def joined(items: list<string>) : string {
 tests "terminal.cells" {
     test "the cell size of single characters" {
         failures := new list<string>();
-        points := new _int64[] { 0, 0x200D, 'a', 0x1F4A9, 917999 + 1 };
-        sizes := new _int64[] { 0, 0, 1, 2, 0 };
-        for(i : _int64 = 0; i < sizeof(points); i++) {
+        points := new long[] { 0, 0x200D, 'a', 0x1F4A9, 917999 + 1 };
+        sizes := new long[] { 0, 0, 1, 2, 0 };
+        for(i : long = 0; i < sizeof(points); i++) {
             if(cells.width_of(points[i]) != sizes[i]) { failures.add("U+" + io_strings.int_to_hex(points[i], 4)); }
         }
         expect(io_strings.join(failures, ", ")).should_be("");
@@ -120,8 +120,8 @@ tests "terminal.cells" {
     }
 
     test "set_cell_size crops and pads" {
-        cat := chars(new _int64[] { 0x1F63D, 0x1F63D });
-        one := chars(new _int64[] { 0x1F63D });
+        cat := chars(new long[] { 0x1F63D, 0x1F63D });
+        one := chars(new long[] { 0x1F63D });
         expect(cells.set_cell_size("foo", 0)).should_be("");
         expect(cells.set_cell_size("f", 0)).should_be("");
         expect(cells.set_cell_size("", 0)).should_be("");
@@ -139,8 +139,8 @@ tests "terminal.cells" {
     test "set_cell_size gives exactly the size for every width of a Thai text" {
         thai := "เป็นเกมที่ต้องมีความอดทนมากที่สุดตั้งเเต่เคยเล่นมา";
         failures := new list<string>();
-        for(size : _int64 = 0; size < 38; size++) {
-            got : _int64 = cells.cell_len(cells.set_cell_size(thai, size));
+        for(size : long = 0; size < 38; size++) {
+            got : long = cells.cell_len(cells.set_cell_size(thai, size));
             if(got != size) { failures.add("size " + io_strings.int_to_string(size) + " gave " + io_strings.int_to_string(got)); }
         }
         expect(io_strings.join(failures, ", ")).should_be("");
@@ -159,16 +159,16 @@ tests "terminal.cells" {
 
     test "chop_cells cuts into lines of a width" {
         expect(joined(cells.chop_cells("abcdefghijk", 3))).should_be("abc|def|ghi|jk");
-        thanks := chars(new _int64[] { 0x3042, 0x308A, 0x304C, 0x3068, 0x3046 });
-        expect(joined(cells.chop_cells(thanks, 3))).should_be(chars(new _int64[] { 0x3042 }) + "|" + chars(new _int64[] { 0x308A }) + "|" + chars(new _int64[] { 0x304C }) + "|" + chars(new _int64[] { 0x3068 }) + "|" + chars(new _int64[] { 0x3046 }));
-        mixed := chars(new _int64[] { 0x3042, '1', 0x308A, '2', '3', '4', 0x304C, '5', 0x3068, '6', 0x3046, '7', '8' });
-        expect(joined(cells.chop_cells(mixed, 3))).should_be(chars(new _int64[] { 0x3042, '1' }) + "|" + chars(new _int64[] { 0x308A, '2' }) + "|34|" + chars(new _int64[] { 0x304C, '5' }) + "|" + chars(new _int64[] { 0x3068, '6' }) + "|" + chars(new _int64[] { 0x3046, '7' }) + "|8");
+        thanks := chars(new long[] { 0x3042, 0x308A, 0x304C, 0x3068, 0x3046 });
+        expect(joined(cells.chop_cells(thanks, 3))).should_be(chars(new long[] { 0x3042 }) + "|" + chars(new long[] { 0x308A }) + "|" + chars(new long[] { 0x304C }) + "|" + chars(new long[] { 0x3068 }) + "|" + chars(new long[] { 0x3046 }));
+        mixed := chars(new long[] { 0x3042, '1', 0x308A, '2', '3', '4', 0x304C, '5', 0x3068, '6', 0x3046, '7', '8' });
+        expect(joined(cells.chop_cells(mixed, 3))).should_be(chars(new long[] { 0x3042, '1' }) + "|" + chars(new long[] { 0x308A, '2' }) + "|34|" + chars(new long[] { 0x304C, '5' }) + "|" + chars(new long[] { 0x3068, '6' }) + "|" + chars(new long[] { 0x3046, '7' }) + "|8");
     }
 
     test "chop_cells of zero-width text gives no lines" {
-        esc_char := chars(new _int64[] { 27 });
+        esc_char := chars(new long[] { 27 });
         failures := new list<string>();
-        for(count : _int64 = 0; count <= 4; count++) {
+        for(count : long = 0; count <= 4; count++) {
             lines := cells.chop_cells(times(esc_char, count), 3);
             if(lines.size() != 0) { failures.add(io_strings.int_to_string(count) + " escapes gave " + io_strings.int_to_string(lines.size()) + " lines"); }
         }
@@ -177,13 +177,13 @@ tests "terminal.cells" {
 
     test "the single-cell fast path knows ASCII and box characters but not emoji or kana" {
         failures := new list<string>();
-        for(c : _int64 = 32; c < 127; c++) {
+        for(c : long = 32; c < 127; c++) {
             if(!cells.is_single_cell(c)) { failures.add("ASCII " + io_strings.int_to_string(c)); }
         }
         foreach(p in code_points.of("┌─┬┐│ ││├─┼┤│ ││├─┼┤├─┼┤│ ││└─┴┘")) {
             if(!cells.is_single_cell(p)) { failures.add("box U+" + io_strings.int_to_hex(p, 4)); }
         }
-        foreach(p in code_points.of(poo() + chars(new _int64[] { 0x1F63D, 0x308F, 0x3055, 0x3073 }))) {
+        foreach(p in code_points.of(poo() + chars(new long[] { 0x1F63D, 0x308F, 0x3055, 0x3073 }))) {
             if(cells.is_single_cell(p)) { failures.add("wide U+" + io_strings.int_to_hex(p, 4)); }
         }
         expect(io_strings.join(failures, ", ")).should_be("");
@@ -203,11 +203,11 @@ tests "terminal.cells" {
     }
 
     test "a nerd font character (unassigned) is one cell" {
-        expect(cells.cell_len(chars(new _int64[] { 0xF024D }))).should_be(1);
+        expect(cells.cell_len(chars(new long[] { 0xF024D }))).should_be(1);
     }
 
     test "zero width joiners" {
-        zwj := chars(new _int64[] { 0x200D });
+        zwj := chars(new long[] { 0x200D });
         expect(cells.cell_len("")).should_be(0);
         expect(cells.cell_len(zwj)).should_be(0);
         expect(cells.cell_len("1" + zwj)).should_be(1);
@@ -216,8 +216,8 @@ tests "terminal.cells" {
 
     test "control characters take no cell" {
         failures := new list<string>();
-        for(c : _int64 = 0; c < 31; c++) {
-            if(cells.cell_len(chars(new _int64[] { c })) != 0) { failures.add(io_strings.int_to_string(c)); }
+        for(c : long = 0; c < 31; c++) {
+            if(cells.cell_len(chars(new long[] { c })) != 0) { failures.add(io_strings.int_to_string(c)); }
         }
         expect(io_strings.join(failures, ", ")).should_be("");
     }

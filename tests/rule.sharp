@@ -36,19 +36,19 @@ tests "terminal.rule" {
         failures := new list<string>();
         hows := new string[] { "center", "left", "right" };
         wanted3 := new string[] { "───\n", "… ─\n", "─ …\n" };
-        for(i : _int64 = 0; i < 3; i++) {
+        for(i : long = 0; i < 3; i++) {
             got := renderer.to_string(terminal.rule("Hello!").aligned(hows[i]), 3, "");
             if(got != wanted3[i]) { note_failure(failures, "width 3 " + hows[i], wanted3[i], got); }
         }
         got4 := renderer.to_string(terminal.rule("ABCD"), 4, "");
         if(got4 != "────\n") { note_failure(failures, "width 4 center", "────\n", got4); }
         sides := new string[] { "left", "right" };
-        for(i : _int64 = 0; i < 2; i++) {
+        for(i : long = 0; i < 2; i++) {
             got := renderer.to_string(terminal.rule("ABCD").aligned(sides[i]), 2, "");
             if(got != "──\n") { note_failure(failures, "width 2 " + sides[i], "──\n", got); }
         }
         wanted5 := new string[] { "─ … ─\n", "AB… ─\n", "─ AB…\n" };
-        for(i : _int64 = 0; i < 3; i++) {
+        for(i : long = 0; i < 3; i++) {
             got := renderer.to_string(terminal.rule("ABCD").aligned(hows[i]), 5, "");
             if(got != wanted5[i]) { note_failure(failures, "width 5 " + hows[i], wanted5[i], got); }
         }

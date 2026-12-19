@@ -12,7 +12,7 @@ tests "terminal.spinner" {
         s := terminal.spinner("x").kind("dots");
         failures := new list<string>();
         frames := spinners.frames("dots");
-        for(i : _int64 = 0; i < 12; i++) {
+        for(i : long = 0; i < 12; i++) {
             got := s.frame_at(i * 0.08).plain();
             wanted := frames[i % sizeof(frames)];
             if(got != wanted) { note_failure(failures, "frame at " + io_strings.number_to_string(i * 0.08), wanted, got); }
@@ -43,7 +43,7 @@ tests "terminal.spinner" {
     test "started on a terminal it hides the cursor and draws; stopped it clears the line and leaves the message" {
         colors_on();
         sink := new string_builder();
-        s := terminal.spinner("Compiling").kind("line").clock({ -> (decimal) return 0.0; }).output({ t -> sink.append(t); });
+        s := terminal.spinner("Compiling").kind("line").clock({ -> (double) return 0.0; }).output({ t -> sink.append(t); });
         s.start();
         s.stop("done");
         got := sink.build();

@@ -20,18 +20,18 @@ class spinner : renderable {
     name : string = "dots";
     frames : string[];
     /** milliseconds per frame */
-    interval : _int64 = 80;
+    interval : long = 80;
     label : text;
     look : style? = null;
-    rate : decimal = 1.0;
+    rate : double = 1.0;
     /** the time (seconds) the animation started at, or -1 */
-    start_time : decimal = -1;
-    frame_no_offset : decimal = 0;
-    private update_speed : decimal = 0;
+    start_time : double = -1;
+    frame_no_offset : double = 0;
+    private update_speed : double = 0;
     private running : bool = false;
     private runner : thread? = null;
     private out : (string)()? = null;
-    private clock_source : ()(decimal)? = null;
+    private clock_source : ()(double)? = null;
 
     spinner(label: string) {
         self->label = new text(label);
@@ -54,18 +54,18 @@ class spinner : renderable {
     def style(look: style?) : self { self->look = look; return self; }
     def style(words: string) : self { look = terminal#style.parse(words); return self; }
     /** the speed factor (2 is twice as fast); while running it takes effect from the next frame */
-    def speed(factor: decimal) : self {
+    def speed(factor: double) : self {
         if(running || start_time >= 0) { update_speed = factor; } else { rate = factor; }
         return self;
     }
     /** where the output goes (print by default) - for tests */
     def output(sink: (string)()) : self { out = sink; return self; }
     /** the clock (seconds) - for tests */
-    def clock(source: ()(decimal)) : self { clock_source = source; return self; }
+    def clock(source: ()(double)) : self { clock_source = source; return self; }
 
-    private def now() : decimal {
+    private def now() : double {
         if(clock_source != null) { return clock_source!!(); }
-        return nano_time().value / 1000000000.0;
+        return nano_time() / 1000000000.0;
     }
 
     private def write(text: string) {
@@ -73,11 +73,11 @@ class spinner : renderable {
     }
 
     /** the frame to show at `time` seconds (rich's Spinner.render): the animation alone, without the label */
-    def frame_at(time: decimal) : text {
+    def frame_at(time: double) : text {
         if(start_time < 0) { start_time = time; }
-        frame_no : decimal = ((time - start_time) * rate) / (interval / 1000.0) + frame_no_offset;
-        index : _int64 = frame_no;
-        count : _int64 = sizeof(frames);
+        frame_no : double = ((time - start_time) * rate) / (interval / 1000.0) + frame_no_offset;
+        index : long = frame_no;
+        count : long = sizeof(frames);
         index = index % count;
         if(index < 0) { index += count; }
         frame := new terminal#text(frames[index], look);
@@ -91,7 +91,7 @@ class spinner : renderable {
     }
 
     /** the frame at `time` followed by the label */
-    def line_at(time: decimal) : text {
+    def line_at(time: double) : text {
         frame := frame_at(time);
         if(!label.is_real()) { return frame; }
         made := new terminal#text();

@@ -69,7 +69,7 @@ class tree : renderable {
         return node;
     }
 
-    private static def guide_text(index: _int64, look: style, options: render_options) : string {
+    private static def guide_text(index: long, look: style, options: render_options) : string {
         if(options.ascii_only) {
             when(index) {
                 0 -> { return "    "; }
@@ -78,7 +78,7 @@ class tree : renderable {
             }
             return "`-- ";
         }
-        kind : _int64 = 0;
+        kind : long = 0;
         if(look.has(style.bold_bit)) { kind = 1; } else if(look.has(style.underline2_bit)) { kind = 2; }
         if(options.legacy_windows) { kind = 0; }
         if(kind == 0) {
@@ -93,7 +93,7 @@ class tree : renderable {
         return "╚══ ";
     }
 
-    private static def make_guide(index: _int64, look: style, options: render_options) : segment {
+    private static def make_guide(index: long, look: style, options: render_options) : segment {
         return new segment(guide_text(index, look, options), look);
     }
 
@@ -109,7 +109,7 @@ class tree : renderable {
         remove_guide_styles := terminal#style.of().bold(false).underline2(false);
         // the walk: a stack of (node list, position) pairs
         node_lists := new list<list<tree> >();
-        positions := new list<_int64>();
+        positions := new list<long>();
         root_list := new list<tree>();
         root_list.add(self);
         node_lists.add(root_list);
@@ -120,10 +120,10 @@ class tree : renderable {
         guide_style_stack.add(style_of(guide_look));
         style_stack := new list<style>();
         style_stack.add(style_of(look));
-        depth : _int64 = 0;
+        depth : long = 0;
         while(node_lists.size() > 0) {
             current_list := node_lists.last();
-            position : _int64 = positions.last();
+            position : long = positions.last();
             if(position >= current_list.size()) {
                 node_lists.pop_last();
                 positions.pop_last();
@@ -145,32 +145,32 @@ class tree : renderable {
             node_guide_style : style = guide_style_stack.last().combine(node.guide_look);
             node_style : style = style_stack.last().combine(node.look);
             prefix := new list<segment>();
-            from : _int64 = 1;
+            from : long = 1;
             if(root_hidden) { from = 2; }
-            for(i : _int64 = from; i < levels.size(); i++) { prefix.add(levels.at(i)); }
-            prefix_width : _int64 = 0;
+            for(i : long = from; i < levels.size(); i++) { prefix.add(levels.at(i)); }
+            prefix_width : long = 0;
             foreach(p in prefix) { prefix_width += p.cell_length(); }
             label_options := options.update_width(options.max_width - prefix_width).with_height(-1);
             label_lines := renderer.render_lines(new styled(node.label, node_style), label_options, null, options.justify.size() > 0, false);
             if(!(depth == 0 && root_hidden)) {
-                for(line_no : _int64 = 0; line_no < label_lines.size(); line_no++) {
+                for(line_no : long = 0; line_no < label_lines.size(); line_no++) {
                     if(prefix.size() > 0) {
                         result.add_all(segments.apply_style(prefix, node_style.background_style(), remove_guide_styles));
                     }
                     result.add_all(label_lines.at(line_no));
                     result.add(new_line);
                     if(line_no == 0 && prefix.size() > 0) {
-                        continued : _int64 = 1;
+                        continued : long = 1;
                         if(last) { continued = 0; }
                         prefix.put(prefix.size() - 1, make_guide(continued, style_of(prefix.last().look), options));
                     }
                 }
             }
             if(node.expanded && node.children.size() > 0) {
-                continued : _int64 = 1;
+                continued : long = 1;
                 if(last) { continued = 0; }
                 levels.put(levels.size() - 1, make_guide(continued, style_of(levels.last().look), options));
-                fork : _int64 = 2;
+                fork : long = 2;
                 if(node.children.size() == 1) { fork = 3; }
                 levels.add(make_guide(fork, node_guide_style, options));
                 style_stack.add(style_stack.last().combine(node.look));
@@ -184,18 +184,18 @@ class tree : renderable {
     }
 
     override def measure(options: render_options) : measurement {
-        minimum : _int64 = 0;
-        maximum : _int64 = 0;
+        minimum : long = 0;
+        maximum : long = 0;
         node_lists := new list<list<tree> >();
-        positions := new list<_int64>();
+        positions := new list<long>();
         root_list := new list<tree>();
         root_list.add(self);
         node_lists.add(root_list);
         positions.add(0);
-        level : _int64 = 0;
+        level : long = 0;
         while(node_lists.size() > 0) {
             current_list := node_lists.last();
-            position : _int64 = positions.last();
+            position : long = positions.last();
             if(position >= current_list.size()) {
                 node_lists.pop_last();
                 positions.pop_last();
@@ -205,7 +205,7 @@ class tree : renderable {
             node := current_list.at(position);
             positions.put(positions.size() - 1, position + 1);
             m := renderer.measure(node.label, options);
-            indent : _int64 = level * 4;
+            indent : long = level * 4;
             if(m.minimum + indent > minimum) { minimum = m.minimum + indent; }
             if(m.maximum + indent > maximum) { maximum = m.maximum + indent; }
             if(node.expanded && node.children.size() > 0) {
@@ -223,7 +223,7 @@ class tree : renderable {
     }
 
     /** the tree rendered at `width` cells */
-    def render(width: _int64) : string {
+    def render(width: long) : string {
         return terminal.render(self, width);
     }
 

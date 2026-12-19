@@ -29,7 +29,7 @@ tests "terminal.panel" {
             terminal.panel("Hello, World").subtitle("FOO").padding(0)
         };
         wanted := new string[] { expected.panel_0(), expected.panel_1(), expected.panel_2(), expected.panel_3(), expected.panel_4(), expected.panel_5(), expected.panel_6() };
-        for(i : _int64 = 0; i < sizeof(panels); i++) {
+        for(i : long = 0; i < sizeof(panels); i++) {
             got := renderer.to_string(panels[i], 50, "");
             if(got != wanted[i]) { note_failure(failures, names[i], wanted[i], got); }
         }

@@ -21,7 +21,7 @@ hone install github.com/androdevcd/terminal
 import ( terminal )
 ```
 
-Needs Sharp 0.7.6 or newer.
+Needs Sharp 0.8.0 or newer.
 
 ## Use
 
@@ -49,7 +49,7 @@ def main() {
     terminal.columns(names).print();
 
     p := terminal.progress("Downloading", 3);                     // one bar, shown at once
-    for(i : _int64 = 0; i < 3; i++) { p.advance(1); }
+    for(i : long = 0; i < 3; i++) { p.advance(1); }
     p.done();
 
     terminal.progress { task("fetch", 10); task("build", 3); }.run { it ->

@@ -28,9 +28,9 @@ class filesize {
     }
 
     /** the unit (a power of `radix`) for `size` given the suffixes: the biggest one below size */
-    static def unit_of(size: _int64, suffixes: list<string>, radix: _int64) : _int64 {
-        unit : _int64 = 1;
-        for(i : _int64 = 0; i < suffixes.size(); i++) {
+    static def unit_of(size: long, suffixes: list<string>, radix: long) : long {
+        unit : long = 1;
+        for(i : long = 0; i < suffixes.size(); i++) {
             if(size < unit * radix) { return unit; }
             if(i < suffixes.size() - 1) { unit = unit * radix; }
         }
@@ -38,9 +38,9 @@ class filesize {
     }
 
     /** the suffix that goes with unit_of() */
-    static def suffix_of(size: _int64, suffixes: list<string>, radix: _int64) : string {
-        unit : _int64 = 1;
-        for(i : _int64 = 0; i < suffixes.size(); i++) {
+    static def suffix_of(size: long, suffixes: list<string>, radix: long) : string {
+        unit : long = 1;
+        for(i : long = 0; i < suffixes.size(); i++) {
             if(size < unit * radix) { return suffixes.at(i); }
             if(i < suffixes.size() - 1) { unit = unit * radix; }
         }
@@ -48,13 +48,13 @@ class filesize {
     }
 
     /** a whole number with "," between thousands */
-    static def with_commas(value: _int64) : string {
+    static def with_commas(value: long) : string {
         digits := io_strings.int_to_string(value);
         negative : bool = io_strings.starts_with(digits, "-");
         if(negative) { digits = io_strings.slice_from(digits, 1); }
         buf := new char_buffer(digits.size() + 8);
-        n : _int64 = digits.size();
-        for(i : _int64 = 0; i < n; i++) {
+        n : long = digits.size();
+        for(i : long = 0; i < n; i++) {
             if(i > 0 && (n - i) % 3 == 0) { buf.append(","); }
             buf.append_char(digits.data[i]);
         }
@@ -63,13 +63,13 @@ class filesize {
     }
 
     /** `value` with `precision` digits behind the point and "," between thousands (Python's "{:,.1f}") */
-    static def fixed_with_commas(value: decimal, precision: _int64) : string {
+    static def fixed_with_commas(value: double, precision: long) : string {
         if(precision <= 0) { return with_commas(round_half_even(value)); }
-        scale : decimal = 1;
-        for(i : _int64 = 0; i < precision; i++) { scale = scale * 10; }
-        scaled : _int64 = round_half_even(value * scale);
-        whole : _int64 = scaled / scale;
-        fraction : _int64 = scaled - whole * scale;
+        scale : double = 1;
+        for(i : long = 0; i < precision; i++) { scale = scale * 10; }
+        scaled : long = round_half_even(value * scale);
+        whole : long = scaled / scale;
+        fraction : long = scaled - whole * scale;
         if(fraction < 0) { fraction = 0 - fraction; }
         digits := io_strings.int_to_string(fraction);
         while(digits.size() < precision) { digits = "0" + digits; }
@@ -77,10 +77,10 @@ class filesize {
     }
 
     /** the nearest whole number, halves to the even one (Python's rounding) */
-    static def round_half_even(value: decimal) : _int64 {
-        lower : _int64 = value;
+    static def round_half_even(value: double) : long {
+        lower : long = value;
         if(lower > value) { lower = lower - 1; }
-        difference : decimal = value - lower;
+        difference : double = value - lower;
         if(difference > 0.5) { return lower + 1; }
         if(difference < 0.5) { return lower; }
         if(lower % 2 == 0) { return lower; }
@@ -88,28 +88,28 @@ class filesize {
     }
 
     /** `size` bytes as words with SI prefixes: "1 byte", "999 bytes", "30.0 kB" */
-    static def si(size: _int64) : string {
+    static def si(size: long) : string {
         return to_text(size, si_suffixes(), 1000, 1, " ");
     }
 
     /** `size` in words with the given suffixes, radix, digits behind the point and the text between number and unit */
-    static def to_text(size: _int64, suffixes: list<string>, radix: _int64, precision: _int64, separator: string) : string {
+    static def to_text(size: long, suffixes: list<string>, radix: long, precision: long, separator: string) : string {
         if(size == 1) { return "1 byte"; }
         if(size < radix) { return with_commas(size) + " bytes"; }
-        unit : _int64 = radix;
+        unit : long = radix;
         chosen : string = suffixes.at(1);
-        for(i : _int64 = 1; i < suffixes.size(); i++) {
+        for(i : long = 1; i < suffixes.size(); i++) {
             unit = power(radix, i + 1);
             chosen = suffixes.at(i);
             if(size < unit) { break; }
         }
-        value : decimal = (radix * size) / (unit * 1.0);
+        value : double = (radix * size) / (unit * 1.0);
         return fixed_with_commas(value, precision) + separator + chosen;
     }
 
-    private static def power(radix: _int64, exponent: _int64) : _int64 {
-        result : _int64 = 1;
-        for(i : _int64 = 0; i < exponent; i++) { result = result * radix; }
+    private static def power(radix: long, exponent: long) : long {
+        result : long = 1;
+        for(i : long = 0; i < exponent; i++) { result = result * radix; }
         return result;
     }
 }

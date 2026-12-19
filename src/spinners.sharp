@@ -29,7 +29,7 @@ class spinners {
     }
 
     /** the milliseconds one frame of `name` is shown */
-    static def interval(name: string) : _int64 {
+    static def interval(name: string) : long {
         when(name) {
             "dots" -> { return 80; }
             "dots2" -> { return 80; }

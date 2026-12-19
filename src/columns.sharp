@@ -18,11 +18,11 @@ class columns : renderable {
 
     items : list<renderable> = new list<renderable>();
     /** a fixed column width, or -1 */
-    fixed_width : _int64 = -1;
-    pad_top : _int64 = 0;
-    pad_right : _int64 = 1;
-    pad_bottom : _int64 = 0;
-    pad_left : _int64 = 1;
+    fixed_width : long = -1;
+    pad_top : long = 0;
+    pad_right : long = 1;
+    pad_bottom : long = 0;
+    pad_left : long = 1;
     expanding : bool = false;
     equal_widths : bool = false;
     down_first : bool = false;
@@ -41,12 +41,12 @@ class columns : renderable {
     def add(item: string) : self { items.add(new text(item) as renderable); return self; }
     def add(item: renderable) : self { items.add(item); return self; }
     /** every column this wide */
-    def width(cells: _int64) : self { fixed_width = cells; return self; }
+    def width(cells: long) : self { fixed_width = cells; return self; }
     /** the padding around every item: top, right, bottom, left */
-    def padding(top: _int64, right: _int64, bottom: _int64, left: _int64) : self {
+    def padding(top: long, right: long, bottom: long, left: long) : self {
         pad_top = top; pad_right = right; pad_bottom = bottom; pad_left = left; return self;
     }
-    def padding(vertical: _int64, horizontal: _int64) : self { return padding(vertical, horizontal, vertical, horizontal); }
+    def padding(vertical: long, horizontal: long) : self { return padding(vertical, horizontal, vertical, horizontal); }
     /** the columns spread over the whole width */
     def expand() : self { expanding = true; return self; }
     def expand(on: bool) : self { expanding = on; return self; }
@@ -65,48 +65,48 @@ class columns : renderable {
     def title(words: string) : self { title_text = new text(words); return self; }
 
     /** the items in the order they are shown for `column_count` columns, -1 for the empty cells at the end */
-    private def order(column_count: _int64) : list<_int64> {
-        result := new list<_int64>();
-        item_count : _int64 = items.size();
+    private def order(column_count: long) : list<long> {
+        result := new list<long>();
+        item_count : long = items.size();
         if(down_first) {
-            column_lengths := new _int64[column_count];
-            for(c : _int64 = 0; c < column_count; c++) { column_lengths[c] = item_count / column_count; }
-            for(c : _int64 = 0; c < item_count % column_count; c++) { column_lengths[c] += 1; }
-            row_count : _int64 = (item_count + column_count - 1) / column_count;
-            grid := new _int64[row_count * column_count];
-            for(i : _int64 = 0; i < sizeof(grid); i++) { grid[i] = -1; }
-            r : _int64 = 0;
-            c : _int64 = 0;
-            for(index : _int64 = 0; index < item_count; index++) {
+            column_lengths := new long[column_count];
+            for(c : long = 0; c < column_count; c++) { column_lengths[c] = item_count / column_count; }
+            for(c : long = 0; c < item_count % column_count; c++) { column_lengths[c] += 1; }
+            row_count : long = (item_count + column_count - 1) / column_count;
+            grid := new long[row_count * column_count];
+            for(i : long = 0; i < sizeof(grid); i++) { grid[i] = -1; }
+            r : long = 0;
+            c : long = 0;
+            for(index : long = 0; index < item_count; index++) {
                 grid[r * column_count + c] = index;
                 column_lengths[c] -= 1;
                 if(column_lengths[c] > 0) { r++; } else { c++; r = 0; }
             }
-            for(i : _int64 = 0; i < sizeof(grid); i++) {
+            for(i : long = 0; i < sizeof(grid); i++) {
                 if(grid[i] == -1) { break; }
                 result.add(grid[i]);
             }
         } else {
-            for(index : _int64 = 0; index < item_count; index++) { result.add(index); }
+            for(index : long = 0; index < item_count; index++) { result.add(index); }
         }
         if(item_count % column_count != 0) {
-            for(i : _int64 = 0; i < column_count - (item_count % column_count); i++) { result.add(-1); }
+            for(i : long = 0; i < column_count - (item_count % column_count); i++) { result.add(-1); }
         }
         return result;
     }
 
     override def render(options: render_options) : list<segment> {
         if(items.size() == 0) { return new list<segment>(); }
-        width_padding : _int64 = pad_left;
+        width_padding : long = pad_left;
         if(pad_right > width_padding) { width_padding = pad_right; }
-        max_width : _int64 = options.max_width;
-        column_count : _int64 = items.size();
-        item_widths := new _int64[items.size()];
-        for(i : _int64 = 0; i < items.size(); i++) { item_widths[i] = renderer.measure(items.at(i), options).maximum; }
+        max_width : long = options.max_width;
+        column_count : long = items.size();
+        item_widths := new long[items.size()];
+        for(i : long = 0; i < items.size(); i++) { item_widths[i] = renderer.measure(items.at(i), options).maximum; }
         if(equal_widths) {
-            widest : _int64 = 0;
-            for(i : _int64 = 0; i < sizeof(item_widths); i++) { if(item_widths[i] > widest) { widest = item_widths[i]; } }
-            for(i : _int64 = 0; i < sizeof(item_widths); i++) { item_widths[i] = widest; }
+            widest : long = 0;
+            for(i : long = 0; i < sizeof(item_widths); i++) { if(item_widths[i] > widest) { widest = item_widths[i]; } }
+            for(i : long = 0; i < sizeof(item_widths); i++) { item_widths[i] = widest; }
         }
         grid := table.grid();
         grid.pad_top = pad_top; grid.pad_right = pad_right; grid.pad_bottom = pad_bottom; grid.pad_left = pad_left;
@@ -116,22 +116,22 @@ class columns : renderable {
         grid.title_text = title_text;
         if(fixed_width >= 0) {
             column_count = max_width / (fixed_width + width_padding);
-            for(i : _int64 = 0; i < column_count; i++) {
+            for(i : long = 0; i < column_count; i++) {
                 grid.add_column(new table_column("").width(fixed_width));
             }
         } else {
             while(column_count > 1) {
-                widths := new _int64[column_count];
-                used : _int64 = 0;
-                column_no : _int64 = 0;
+                widths := new long[column_count];
+                used : long = 0;
+                column_no : long = 0;
                 too_wide : bool = false;
                 foreach(index in order(column_count)) {
-                    w : _int64 = 0;
+                    w : long = 0;
                     if(index >= 0) { w = item_widths[index]; }
                     if(column_no >= used) { used = column_no + 1; }
                     if(w > widths[column_no]) { widths[column_no] = w; }
-                    total_width : _int64 = 0;
-                    for(i : _int64 = 0; i < used; i++) { total_width += widths[i]; }
+                    total_width : long = 0;
+                    for(i : long = 0; i < used; i++) { total_width += widths[i]; }
                     total_width += width_padding * (used - 1);
                     if(total_width > max_width) {
                         column_count = used - 1;
@@ -159,9 +159,9 @@ class columns : renderable {
             cells.add(item);
             blanks.add(false);
         }
-        for(start : _int64 = 0; start < cells.size(); start += column_count) {
+        for(start : long = 0; start < cells.size(); start += column_count) {
             row_cells := new list<renderable>();
-            for(i : _int64 = start; i < start + column_count && i < cells.size(); i++) { row_cells.add(cells.at(i)); }
+            for(i : long = start; i < start + column_count && i < cells.size(); i++) { row_cells.add(cells.at(i)); }
             if(right_to_left_order) { row_cells.reverse(); }
             grid.add_row(row_cells);
         }
@@ -178,7 +178,7 @@ class columns : renderable {
     }
 
     /** the columns rendered at `width` cells */
-    def render(width: _int64) : string {
+    def render(width: long) : string {
         return terminal.render(self, width);
     }
 

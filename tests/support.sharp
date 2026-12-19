@@ -10,10 +10,10 @@ import ( std.io, terminal )
 
 /** `text` with every \v (vertical tab) replaced by the escape character 27, the way the expected strings are written */
 def esc(text: string) : string {
-    d : _int8[] = text.data!!;
-    n : _int64 = sizeof(d);
+    d : char[] = text.data!!;
+    n : long = sizeof(d);
     buf := new char_buffer(n);
-    for(i : _int64 = 0; i < n; i++) {
+    for(i : long = 0; i < n; i++) {
         if(d[i] == 11) { buf.append_char(27); } else { buf.append_char(d[i]); }
     }
     return buf.build();
@@ -21,10 +21,10 @@ def esc(text: string) : string {
 
 /** `text` with the escape character shown as "\v", for readable failure messages */
 def unesc(text: string) : string {
-    d : _int8[] = text.data!!;
-    n : _int64 = sizeof(d);
+    d : char[] = text.data!!;
+    n : long = sizeof(d);
     buf := new char_buffer(n);
-    for(i : _int64 = 0; i < n; i++) {
+    for(i : long = 0; i < n; i++) {
         if(d[i] == 27) { buf.append("\\e"); } else { buf.append_char(d[i]); }
     }
     return buf.build();
@@ -43,28 +43,28 @@ def colors_off() {
 }
 
 /** `thing` rendered at `width` cells, as printing it would write it */
-def rendered(thing: renderable, width: _int64) : string {
+def rendered(thing: renderable, width: long) : string {
     return renderer.to_string(thing, width, "");
 }
 
 /** `thing` rendered at `width` and justified */
-def rendered(thing: renderable, width: _int64, justify: string) : string {
+def rendered(thing: renderable, width: long, justify: string) : string {
     return renderer.to_string(thing, width, justify);
 }
 
 /** the string of these code points */
-def chars(points: _int64[]) : string {
+def chars(points: long[]) : string {
     return code_points.to_string(points);
 }
 
 /** the pile of poo, two cells wide */
 def poo() : string {
-    return chars(new _int64[] { 0x1F4A9 });
+    return chars(new long[] { 0x1F4A9 });
 }
 
 /** the female mechanic: woman, zero width joiner, wrench - one grapheme of two cells */
 def mechanic() : string {
-    return chars(new _int64[] { 0x1F469, 0x200D, 0x1F527 });
+    return chars(new long[] { 0x1F469, 0x200D, 0x1F527 });
 }
 
 /** a failing row noted: "name: expected ... but was ..." */
@@ -79,6 +79,6 @@ def failing(failures: list<string>) : string {
 }
 
 /** `text` repeated `count` times */
-def times(text: string, count: _int64) : string {
+def times(text: string, count: long) : string {
     return io_strings.repeat(text, count);
 }

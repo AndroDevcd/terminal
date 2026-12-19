@@ -27,7 +27,7 @@ def render_tables(measurements: list<string>) : string {
     measurements.add(renderer.measure(t, options).to_text());
     t.expand(true);
     measurements.add(renderer.measure(t, options).to_text());
-    for(width : _int64 = 10; width < 60; width += 5) {
+    for(width : long = 10; width < 60; width += 5) {
         out.append(renderer.to_string(t, width, 60, ""));
     }
     t.expand(false);
@@ -171,7 +171,7 @@ tests "terminal.table" {
             "    ╷    \n  1 │ 2  \n  3 │ 4  \n    ╵    \n",
             "+---+---+\n| 1 | 2 |\n| 3 | 4 |\n+---+---+\n"
         };
-        for(i : _int64 = 0; i < sizeof(names); i++) {
+        for(i : long = 0; i < sizeof(names); i++) {
             t := terminal.table().no_header();
             if(names[i] == "none") { t.no_box(); } else { t.box(names[i]); }
             t.add_column("");
@@ -206,7 +206,7 @@ tests "terminal.table" {
         headers := new bool[] { false, true, false, true };
         footers := new bool[] { false, false, true, true };
         names := new string[] { "no header, no footer", "header", "footer", "header and footer" };
-        for(i : _int64 = 0; i < 4; i++) {
+        for(i : long = 0; i < 4; i++) {
             got := renderer.to_string(placement_table(headers[i], footers[i]), 28, "");
             if(got != wanted[i]) { note_failure(failures, names[i], wanted[i], got); }
         }
@@ -216,7 +216,7 @@ tests "terminal.table" {
     test "a grid's padding is even between cells" {
         colors_off();
         t := table.grid().padding(0, 1);
-        for(i : _int64 = 0; i < 3; i++) { t.add_column("").width(3); }
+        for(i : long = 0; i < 3; i++) { t.add_column("").width(3); }
         t.add_row(strings("aaa", "aaa", "aaa"));
         expect(renderer.to_string(t, 80, "")).should_be("aaa aaa aaa\n");
     }

@@ -33,8 +33,8 @@ import ( std.io, std.io.console, std.system, std.c )
 class terminal {
     private static decided : bool = false;
     private static tty : bool = true;
-    private static fixed_width : _int64 = -1;
-    private static fixed_height : _int64 = -1;
+    private static fixed_width : long = -1;
+    private static fixed_height : long = -1;
 
     /** looks at the output once: a terminal or not, colours or not */
     private static def decide() {
@@ -77,38 +77,38 @@ class terminal {
     }
 
     /** the width in cells: the one set with width(n), else COLUMNS, else the terminal's, else 80 */
-    static def width() : _int64 {
+    static def width() : long {
         if(fixed_width > 0) { return fixed_width; }
         columns := environment.value("COLUMNS");
         if(columns != null && io_strings.is_int(io_strings.trim(columns!!))) {
-            value : _int64 = io_strings.parse_number(io_strings.trim(columns!!));
+            value : long = io_strings.parse_number(io_strings.trim(columns!!));
             if(value > 0) { return value; }
         }
-        probed : _int64 = terminal_probe.width_cells();
+        probed : long = terminal_probe.width_cells();
         if(probed > 0) { return probed; }
         return 80;
     }
 
     /** the width every print and render uses from now on (0 to ask the terminal again) */
-    static def width(cells: _int64) {
+    static def width(cells: long) {
         fixed_width = cells;
     }
 
     /** the height in lines: the one set with height(n), else LINES, else the terminal's, else 25 */
-    static def height() : _int64 {
+    static def height() : long {
         if(fixed_height > 0) { return fixed_height; }
         lines := environment.value("LINES");
         if(lines != null && io_strings.is_int(io_strings.trim(lines!!))) {
-            value : _int64 = io_strings.parse_number(io_strings.trim(lines!!));
+            value : long = io_strings.parse_number(io_strings.trim(lines!!));
             if(value > 0) { return value; }
         }
-        probed : _int64 = terminal_probe.height_lines();
+        probed : long = terminal_probe.height_lines();
         if(probed > 0) { return probed; }
         return 25;
     }
 
     /** the height every render uses from now on (0 to ask the terminal again) */
-    static def height(lines: _int64) {
+    static def height(lines: long) {
         fixed_height = lines;
     }
 
@@ -119,7 +119,7 @@ class terminal {
     }
 
     /** `thing` rendered at `width` cells */
-    static def render(thing: renderable, width: _int64) : string {
+    static def render(thing: renderable, width: long) : string {
         decide();
         return renderer.to_string(thing, width, "");
     }
@@ -212,7 +212,7 @@ class terminal {
     }
 
     /** one progress bar called `description` with `total` steps, shown at once; advance() it and done() it */
-    static def progress(description: string, total: decimal) : progress {
+    static def progress(description: string, total: double) : progress {
         made := new terminal#progress();
         made.add_task(description, total);
         made.start();
@@ -242,28 +242,28 @@ class terminal {
 class terminal_probe {
     extern "unix:c" {
         static def isatty(fd: c_int) : c_int;
-        static def ioctl(fd: c_int, request: c_ulong, into: _int8[]) : c_int;
+        static def ioctl(fd: c_int, request: c_ulong, into: char[]) : c_int;
     }
 
     extern "windows:kernel32" {
         static def GetStdHandle(which: c_uint) : pointer;
-        static def GetConsoleMode(handle: pointer, into: _int8[]) : c_int;
-        static def GetConsoleScreenBufferInfo(handle: pointer, into: _int8[]) : c_int;
+        static def GetConsoleMode(handle: pointer, into: char[]) : c_int;
+        static def GetConsoleScreenBufferInfo(handle: pointer, into: char[]) : c_int;
     }
 
-    private static const std_output_handle : _int64 = 4294967285;
-    private static const tiocgwinsz_linux : _int64 = 21523;
+    private static const std_output_handle : long = 4294967285;
+    private static const tiocgwinsz_linux : long = 21523;
 
     private static def is_linux() : bool {
         return io_strings.starts_with(platform_info.platform_id(), "linux");
     }
 
-    private static def unsigned16(data: _int8[], at: _int64) : _int64 {
+    private static def unsigned16(data: char[], at: long) : long {
         return (data[at] & 255) + (data[at + 1] & 255) * 256;
     }
 
-    private static def signed16(data: _int8[], at: _int64) : _int64 {
-        value : _int64 = unsigned16(data, at);
+    private static def signed16(data: char[], at: long) : long {
+        value : long = unsigned16(data, at);
         if(value >= 32768) { return value - 65536; }
         return value;
     }
@@ -271,42 +271,42 @@ class terminal_probe {
     /** true when the standard output is a terminal */
     static def is_a_terminal() : bool {
         if(platform_info.is_windows()) {
-            handle : _int64 = GetStdHandle(std_output_handle);
+            handle : long = GetStdHandle(std_output_handle);
             if(handle == 0 || handle == -1) { return false; }
-            mode := new _int8[8];
+            mode := new char[8];
             return GetConsoleMode(handle, mode) != 0;
         }
         return isatty(1) != 0;
     }
 
     /** the window's size as an array columns, rows; 0, 0 when it cannot be asked */
-    private static def size() : _int64[] {
+    private static def size() : long[] {
         if(platform_info.is_windows()) {
-            handle : _int64 = GetStdHandle(std_output_handle);
-            if(handle == 0 || handle == -1) { return new _int64[] { 0, 0 }; }
-            info := new _int8[24];
-            if(GetConsoleScreenBufferInfo(handle, info) == 0) { return new _int64[] { 0, 0 }; }
+            handle : long = GetStdHandle(std_output_handle);
+            if(handle == 0 || handle == -1) { return new long[] { 0, 0 }; }
+            info := new char[24];
+            if(GetConsoleScreenBufferInfo(handle, info) == 0) { return new long[] { 0, 0 }; }
             // CONSOLE_SCREEN_BUFFER_INFO: dwSize (4), dwCursorPosition (4), wAttributes (2), srWindow (left, top, right, bottom as 16-bit)
-            left : _int64 = signed16(info, 10);
-            top : _int64 = signed16(info, 12);
-            right : _int64 = signed16(info, 14);
-            bottom : _int64 = signed16(info, 16);
-            return new _int64[] { right - left + 1, bottom - top + 1 };
+            left : long = signed16(info, 10);
+            top : long = signed16(info, 12);
+            right : long = signed16(info, 14);
+            bottom : long = signed16(info, 16);
+            return new long[] { right - left + 1, bottom - top + 1 };
         }
-        if(!is_linux()) { return new _int64[] { 0, 0 }; }
-        winsize := new _int8[8];
-        if(ioctl(1, tiocgwinsz_linux, winsize) != 0) { return new _int64[] { 0, 0 }; }
+        if(!is_linux()) { return new long[] { 0, 0 }; }
+        winsize := new char[8];
+        if(ioctl(1, tiocgwinsz_linux, winsize) != 0) { return new long[] { 0, 0 }; }
         // struct winsize: ws_row, ws_col, ws_xpixel, ws_ypixel, each 16-bit
-        return new _int64[] { unsigned16(winsize, 2), unsigned16(winsize, 0) };
+        return new long[] { unsigned16(winsize, 2), unsigned16(winsize, 0) };
     }
 
     /** the terminal's width in cells, or 0 */
-    static def width_cells() : _int64 {
+    static def width_cells() : long {
         return size()[0];
     }
 
     /** the terminal's height in lines, or 0 */
-    static def height_lines() : _int64 {
+    static def height_lines() : long {
         return size()[1];
     }
 }

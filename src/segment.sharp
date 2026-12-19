@@ -44,7 +44,7 @@ class segment {
     }
 
     /** the number of cells the text takes (0 for a control sequence) */
-    def cell_length() : _int64 {
+    def cell_length() : long {
         if(is_control) { return 0; }
         return cells.cell_len(text);
     }
@@ -62,21 +62,21 @@ class segment {
      * This segment cut at the cell `cut`: an array of two. When the cut falls inside a two-cell character, that character
      * becomes a space on each side (rich's Segment.split_cells).
      */
-    def split_cells(cut: _int64) : segment[] {
+    def split_cells(cut: long) : segment[] {
         points := code_points.of(text);
         if(cells.all_single_cell(points)) {
             if(cut >= sizeof(points)) { return new segment[] { self, with_text("") }; }
             return new segment[] { with_text(code_points.to_string(points, 0, cut)), with_text(code_points.to_string(points, cut, sizeof(points))) };
         }
-        length : _int64 = cell_length();
+        length : long = cell_length();
         if(cut >= length) { return new segment[] { self, with_text("") }; }
-        n : _int64 = sizeof(points);
-        pos : _int64 = 0;
+        n : long = sizeof(points);
+        pos : long = 0;
         if(length > 0) { pos = (cut * n) / length; }
         while(true) {
             before := code_points.slice(points, 0, pos);
-            cell_pos : _int64 = cells.cell_len(before);
-            out_by : _int64 = cell_pos - cut;
+            cell_pos : long = cells.cell_len(before);
+            out_by : long = cell_pos - cut;
             if(out_by == 0) {
                 return new segment[] { with_text(code_points.to_string(before)), with_text(code_points.to_string(points, pos, n)) };
             }
@@ -131,7 +131,7 @@ class segments {
             if(!item.is_control && io_strings.index_of(item.text, '\n') >= 0) {
                 text := item.text;
                 while(text.size() > 0) {
-                    at : _int64 = io_strings.index_of(text, '\n');
+                    at : long = io_strings.index_of(text, '\n');
                     if(at < 0) {
                         line.add(new segment(text, item.look));
                         text = "";
@@ -154,14 +154,14 @@ class segments {
      * The lines of `items`, each cropped or (when `pad`) padded to `length` cells; `pad_style` is the style of the
      * padding; with `include_new_lines` every line but the last ends with a "\n" segment.
      */
-    static def split_and_crop_lines(items: list<segment>, length: _int64, pad_style: style?, pad: bool, include_new_lines: bool) : list<list<segment> > {
+    static def split_and_crop_lines(items: list<segment>, length: long, pad_style: style?, pad: bool, include_new_lines: bool) : list<list<segment> > {
         lines := new list<list<segment> >();
         line := new list<segment>();
         foreach(item in items) {
             if(!item.is_control && io_strings.index_of(item.text, '\n') >= 0) {
                 text := item.text;
                 while(text.size() > 0) {
-                    at : _int64 = io_strings.index_of(text, '\n');
+                    at : long = io_strings.index_of(text, '\n');
                     if(at < 0) {
                         line.add(new segment(text, item.look));
                         text = "";
@@ -183,15 +183,15 @@ class segments {
     }
 
     /** the cells a line takes (control sequences count 0) */
-    static def get_line_length(line: list<segment>) : _int64 {
-        total : _int64 = 0;
+    static def get_line_length(line: list<segment>) : long {
+        total : long = 0;
         foreach(item in line) { total += item.cell_length(); }
         return total;
     }
 
     /** `line` cropped to `length` cells, or (when `pad`) padded with spaces in `pad_style` up to it */
-    static def adjust_line_length(line: list<segment>, length: _int64, pad_style: style?, pad: bool) : list<segment> {
-        line_length : _int64 = get_line_length(line);
+    static def adjust_line_length(line: list<segment>, length: long, pad_style: style?, pad: bool) : list<segment> {
+        line_length : long = get_line_length(line);
         result := new list<segment>();
         if(line_length < length) {
             result.add_all(line);
@@ -199,9 +199,9 @@ class segments {
             return result;
         }
         if(line_length > length) {
-            used : _int64 = 0;
+            used : long = 0;
             foreach(item in line) {
-                item_length : _int64 = item.cell_length();
+                item_length : long = item.cell_length();
                 if(used + item_length < length || item.is_control) {
                     result.add(item);
                     used += item_length;
@@ -217,18 +217,18 @@ class segments {
     }
 
     /** the width (longest line) and height of `lines`: an array of two */
-    static def get_shape(lines: list<list<segment> >) : _int64[] {
-        widest : _int64 = 0;
+    static def get_shape(lines: list<list<segment> >) : long[] {
+        widest : long = 0;
         foreach(line in lines) {
-            w : _int64 = get_line_length(line);
+            w : long = get_line_length(line);
             if(w > widest) { widest = w; }
         }
-        return new _int64[] { widest, lines.size() };
+        return new long[] { widest, lines.size() };
     }
 
     /** `lines` with every line adjusted to `width` cells and padded with blank lines to `height` (0 for no change) */
-    static def set_shape(lines: list<list<segment> >, width: _int64, height: _int64, pad_style: style?, new_lines: bool) : list<list<segment> > {
-        wanted : _int64 = height;
+    static def set_shape(lines: list<list<segment> >, width: long, height: long, pad_style: style?, new_lines: bool) : list<list<segment> > {
+        wanted : long = height;
         if(wanted <= 0) { wanted = lines.size(); }
         result := new list<list<segment> >();
         foreach(line in lines) {
@@ -243,7 +243,7 @@ class segments {
         return result;
     }
 
-    private static def blank_line(width: _int64, pad_style: style?, new_lines: bool) : list<segment> {
+    private static def blank_line(width: long, pad_style: style?, new_lines: bool) : list<segment> {
         blank := new list<segment>();
         if(new_lines) { blank.add(new segment(code_points.spaces(width) + "\n", pad_style)); }
         else { blank.add(new segment(code_points.spaces(width), pad_style)); }
@@ -251,35 +251,35 @@ class segments {
     }
 
     /** `lines` with blank lines added below up to `height` */
-    static def align_top(lines: list<list<segment> >, width: _int64, height: _int64, pad_style: style?, new_lines: bool) : list<list<segment> > {
+    static def align_top(lines: list<list<segment> >, width: long, height: long, pad_style: style?, new_lines: bool) : list<list<segment> > {
         result := new list<list<segment> >();
-        extra : _int64 = height - lines.size();
+        extra : long = height - lines.size();
         if(extra == 0) { result.add_all(lines); return result; }
-        for(i : _int64 = 0; i < lines.size() && i < height; i++) { result.add(lines.at(i)); }
-        for(i : _int64 = 0; i < extra; i++) { result.add(blank_line(width, pad_style, new_lines)); }
+        for(i : long = 0; i < lines.size() && i < height; i++) { result.add(lines.at(i)); }
+        for(i : long = 0; i < extra; i++) { result.add(blank_line(width, pad_style, new_lines)); }
         return result;
     }
 
     /** `lines` with blank lines added above up to `height` */
-    static def align_bottom(lines: list<list<segment> >, width: _int64, height: _int64, pad_style: style?, new_lines: bool) : list<list<segment> > {
+    static def align_bottom(lines: list<list<segment> >, width: long, height: long, pad_style: style?, new_lines: bool) : list<list<segment> > {
         result := new list<list<segment> >();
-        extra : _int64 = height - lines.size();
+        extra : long = height - lines.size();
         if(extra == 0) { result.add_all(lines); return result; }
-        for(i : _int64 = 0; i < extra; i++) { result.add(blank_line(width, pad_style, new_lines)); }
-        for(i : _int64 = 0; i < lines.size() && i < height; i++) { result.add(lines.at(i)); }
+        for(i : long = 0; i < extra; i++) { result.add(blank_line(width, pad_style, new_lines)); }
+        for(i : long = 0; i < lines.size() && i < height; i++) { result.add(lines.at(i)); }
         return result;
     }
 
     /** `lines` with blank lines shared above and below up to `height` */
-    static def align_middle(lines: list<list<segment> >, width: _int64, height: _int64, pad_style: style?, new_lines: bool) : list<list<segment> > {
+    static def align_middle(lines: list<list<segment> >, width: long, height: long, pad_style: style?, new_lines: bool) : list<list<segment> > {
         result := new list<list<segment> >();
-        extra : _int64 = height - lines.size();
+        extra : long = height - lines.size();
         if(extra == 0) { result.add_all(lines); return result; }
-        top : _int64 = extra / 2;
-        bottom : _int64 = extra - top;
-        for(i : _int64 = 0; i < top; i++) { result.add(blank_line(width, pad_style, new_lines)); }
-        for(i : _int64 = 0; i < lines.size() && i < height; i++) { result.add(lines.at(i)); }
-        for(i : _int64 = 0; i < bottom; i++) { result.add(blank_line(width, pad_style, new_lines)); }
+        top : long = extra / 2;
+        bottom : long = extra - top;
+        for(i : long = 0; i < top; i++) { result.add(blank_line(width, pad_style, new_lines)); }
+        for(i : long = 0; i < lines.size() && i < height; i++) { result.add(lines.at(i)); }
+        for(i : long = 0; i < bottom; i++) { result.add(blank_line(width, pad_style, new_lines)); }
         return result;
     }
 
@@ -314,7 +314,7 @@ class segments {
         result := new list<segment>();
         if(items.size() == 0) { return result; }
         last : segment = items.at(0);
-        for(i : _int64 = 1; i < items.size(); i++) {
+        for(i : long = 1; i < items.size(); i++) {
             item := items.at(i);
             same_style : bool = (last.look == null && item.look == null) || (last.look != null && last.look!!.same(item.look))
                 || (last.look == null && item.look != null && item.look!!.is_null()) || (item.look == null && last.look != null && last.look!!.is_null());
@@ -337,11 +337,11 @@ class segments {
     }
 
     /** `items` cut at the cell positions `cuts` (rising): one list of segments per piece (rich's Segment.divide) */
-    static def divide(items: list<segment>, cuts: list<_int64>) : list<list<segment> > {
+    static def divide(items: list<segment>, cuts: list<long>) : list<list<segment> > {
         result := new list<list<segment> >();
         if(cuts.size() == 0) { return result; }
-        cut_index : _int64 = 0;
-        cut : _int64 = cuts.at(0);
+        cut_index : long = 0;
+        cut : long = cuts.at(0);
         while(cut == 0) {
             result.add(new list<segment>());
             cut_index++;
@@ -349,11 +349,11 @@ class segments {
             cut = cuts.at(cut_index);
         }
         piece := new list<segment>();
-        pos : _int64 = 0;
+        pos : long = 0;
         foreach(start_item in items) {
             item : segment = start_item;
             while(item.text.size() > 0) {
-                end_pos : _int64 = pos;
+                end_pos : long = pos;
                 if(!item.is_control) { end_pos = pos + cells.cell_len(item.text); }
                 if(end_pos < cut) {
                     piece.add(item);

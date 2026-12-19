@@ -16,15 +16,15 @@ import ( std.io )
  */
 class render_options {
     /** the widest a line may be */
-    max_width : _int64 = 80;
+    max_width : long = 80;
     /** the least width the content should fill */
-    min_width : _int64 = 80;
+    min_width : long = 80;
     /** the terminal's height in lines */
-    size_height : _int64 = 25;
+    size_height : long = 25;
     /** the tallest the output may be */
-    max_height : _int64 = 25;
+    max_height : long = 25;
     /** a fixed height, or -1 */
-    height : _int64 = -1;
+    height : long = -1;
     /** "", "default", "left", "center", "right" or "full" */
     justify : string = "";
     /** "", "fold", "crop", "ellipsis" or "ignore" */
@@ -37,7 +37,7 @@ class render_options {
     legacy_windows : bool = false;
 
     /** options for a width of `width` cells */
-    static def of(width: _int64) : render_options {
+    static def of(width: long) : render_options {
         made := new render_options();
         made.max_width = width;
         made.min_width = width;
@@ -61,7 +61,7 @@ class render_options {
     }
 
     /** a copy with min and max width both `width` (never below 0) */
-    def update_width(width: _int64) : render_options {
+    def update_width(width: long) : render_options {
         made := copy();
         if(width < 0) { width = 0; }
         made.max_width = width;
@@ -91,14 +91,14 @@ class render_options {
     }
 
     /** a copy with a fixed height (-1 for none); a height also sets max_height */
-    def with_height(lines: _int64) : render_options {
+    def with_height(lines: long) : render_options {
         made := copy();
         if(lines >= 0) { made.max_height = lines; made.height = lines; } else { made.height = -1; }
         return made;
     }
 
     /** a copy with max_height and height both `lines` */
-    def update_height(lines: _int64) : render_options {
+    def update_height(lines: long) : render_options {
         made := copy();
         made.max_height = lines;
         made.height = lines;
@@ -113,7 +113,7 @@ class render_options {
     }
 
     /** a copy with width and height both fixed */
-    def update_dimensions(width: _int64, lines: _int64) : render_options {
+    def update_dimensions(width: long, lines: long) : render_options {
         made := update_width(width);
         made.height = lines;
         made.max_height = lines;
@@ -126,52 +126,52 @@ class render_options {
  * (rich's Measurement). A table shares its width out with these.
  */
 class measurement {
-    minimum : _int64 = 0;
-    maximum : _int64 = 0;
+    minimum : long = 0;
+    maximum : long = 0;
 
-    measurement(minimum: _int64, maximum: _int64) {
+    measurement(minimum: long, maximum: long) {
         self->minimum = minimum;
         self->maximum = maximum;
     }
 
     /** maximum - minimum */
-    def span() : _int64 {
+    def span() : long {
         return maximum - minimum;
     }
 
     /** a measurement with 0 <= minimum <= maximum */
     def normalize() : measurement {
-        lower : _int64 = minimum;
+        lower : long = minimum;
         if(lower < 0) { lower = 0; }
         if(lower > maximum) { lower = maximum; }
         if(lower < 0) { lower = 0; }
-        upper : _int64 = maximum;
+        upper : long = maximum;
         if(upper < lower) { upper = lower; }
         if(upper < 0) { upper = 0; }
         return new measurement(lower, upper);
     }
 
     /** both at most `width` */
-    def with_maximum(width: _int64) : measurement {
-        lower : _int64 = minimum;
-        upper : _int64 = maximum;
+    def with_maximum(width: long) : measurement {
+        lower : long = minimum;
+        upper : long = maximum;
         if(lower > width) { lower = width; }
         if(upper > width) { upper = width; }
         return new measurement(lower, upper);
     }
 
     /** both at least `width` */
-    def with_minimum(width: _int64) : measurement {
+    def with_minimum(width: long) : measurement {
         if(width < 0) { width = 0; }
-        lower : _int64 = minimum;
-        upper : _int64 = maximum;
+        lower : long = minimum;
+        upper : long = maximum;
         if(lower < width) { lower = width; }
         if(upper < width) { upper = width; }
         return new measurement(lower, upper);
     }
 
     /** kept between `min_width` and `max_width` (-1 for no bound) */
-    def clamp(min_width: _int64, max_width: _int64) : measurement {
+    def clamp(min_width: long, max_width: long) : measurement {
         result : measurement = self;
         if(min_width >= 0) { result = result.with_minimum(min_width); }
         if(max_width >= 0) { result = result.with_maximum(max_width); }
@@ -256,8 +256,8 @@ class renderer {
     /** a measurement that fits every one of `things` */
     static def measure_all(things: list<renderable>, options: render_options) : measurement {
         if(things.size() == 0) { return new measurement(0, 0); }
-        lower : _int64 = 0;
-        upper : _int64 = 0;
+        lower : long = 0;
+        upper : long = 0;
         foreach(thing in things) {
             m := measure(thing, options);
             if(m.minimum > lower) { lower = m.minimum; }
@@ -270,7 +270,7 @@ class renderer {
      * What printing `thing` at `width` writes: rendered, justified when `justify` is "left", "center" or "right",
      * every line cropped to `width` (rich's Console.print with crop).
      */
-    static def to_string(thing: renderable, width: _int64, justify: string) : string {
+    static def to_string(thing: renderable, width: long, justify: string) : string {
         return to_string(thing, width, width, justify);
     }
 
@@ -278,7 +278,7 @@ class renderer {
      * What printing `thing` writes when it is rendered at `width` but the output is `crop_width` wide: every line
      * cropped to `crop_width` (rich's Console.print(thing, width=...)).
      */
-    static def to_string(thing: renderable, width: _int64, crop_width: _int64, justify: string) : string {
+    static def to_string(thing: renderable, width: long, crop_width: long, justify: string) : string {
         if(width > crop_width) { width = crop_width; }
         options := render_options.of(width);
         options.size_height = terminal.height();
@@ -298,7 +298,7 @@ class renderer {
     }
 
     /** what printing `thing` at `width` writes, no justification */
-    static def to_string(thing: renderable, width: _int64) : string {
+    static def to_string(thing: renderable, width: long) : string {
         return to_string(thing, width, "");
     }
 }
@@ -365,16 +365,16 @@ class styled : renderable {
 class constrain : renderable {
     inner : renderable;
     /** the most cells, or -1 for no limit */
-    width : _int64 = -1;
+    width : long = -1;
 
-    constrain(inner: renderable, width: _int64) {
+    constrain(inner: renderable, width: long) {
         self->inner = inner;
         self->width = width;
     }
 
     override def render(options: render_options) : list<segment> {
         if(width < 0) { return renderer.render(inner, options); }
-        w : _int64 = width;
+        w : long = width;
         if(options.max_width < w) { w = options.max_width; }
         return renderer.render(inner, options.update_width(w));
     }
@@ -391,16 +391,16 @@ class constrain : renderable {
  */
 class padding : renderable {
     inner : renderable;
-    top : _int64 = 0;
-    right : _int64 = 0;
-    bottom : _int64 = 0;
-    left : _int64 = 0;
+    top : long = 0;
+    right : long = 0;
+    bottom : long = 0;
+    left : long = 0;
     /** the style of the space */
     look : style? = null;
     /** true: as wide as the room allows; false: as wide as the content */
     expand : bool = true;
 
-    padding(inner: renderable, top: _int64, right: _int64, bottom: _int64, left: _int64) {
+    padding(inner: renderable, top: long, right: long, bottom: long, left: long) {
         self->inner = inner;
         self->top = top;
         self->right = right;
@@ -409,16 +409,16 @@ class padding : renderable {
     }
 
     /** the four sides of a padding written with one, two or four numbers: an array top, right, bottom, left */
-    static def unpack(numbers: _int64[]) : _int64[] {
-        n : _int64 = sizeof(numbers);
-        if(n == 1) { return new _int64[] { numbers[0], numbers[0], numbers[0], numbers[0] }; }
-        if(n == 2) { return new _int64[] { numbers[0], numbers[1], numbers[0], numbers[1] }; }
-        if(n == 4) { return new _int64[] { numbers[0], numbers[1], numbers[2], numbers[3] }; }
+    static def unpack(numbers: long[]) : long[] {
+        n : long = sizeof(numbers);
+        if(n == 1) { return new long[] { numbers[0], numbers[0], numbers[0], numbers[0] }; }
+        if(n == 2) { return new long[] { numbers[0], numbers[1], numbers[0], numbers[1] }; }
+        if(n == 4) { return new long[] { numbers[0], numbers[1], numbers[2], numbers[3] }; }
         throw new illegal_argument_exception("padding: 1, 2 or 4 numbers are needed, not " + io_strings.int_to_string(n));
     }
 
     override def render(options: render_options) : list<segment> {
-        width : _int64 = options.max_width;
+        width : long = options.max_width;
         if(!expand) {
             width = renderer.measure(inner, options).maximum + left + right;
             if(width > options.max_width) { width = options.max_width; }
@@ -429,20 +429,20 @@ class padding : renderable {
         }
         lines := renderer.render_lines(inner, inner_options, look, true, false);
         result := new list<segment>();
-        for(i : _int64 = 0; i < top; i++) { result.add(new segment(code_points.spaces(width) + "\n", look)); }
+        for(i : long = 0; i < top; i++) { result.add(new segment(code_points.spaces(width) + "\n", look)); }
         foreach(line in lines) {
             if(left > 0) { result.add(new segment(code_points.spaces(left), look)); }
             result.add_all(line);
             if(right > 0) { result.add(new segment(code_points.spaces(right), look)); }
             result.add(segment.line());
         }
-        for(i : _int64 = 0; i < bottom; i++) { result.add(new segment(code_points.spaces(width) + "\n", look)); }
+        for(i : long = 0; i < bottom; i++) { result.add(new segment(code_points.spaces(width) + "\n", look)); }
         return result;
     }
 
     override def measure(options: render_options) : measurement {
-        max_width : _int64 = options.max_width;
-        extra : _int64 = left + right;
+        max_width : long = options.max_width;
+        extra : long = left + right;
         if(max_width - extra < 1) { return new measurement(max_width, max_width); }
         m := renderer.measure(inner, options);
         return new measurement(m.minimum + extra, m.maximum + extra).with_maximum(max_width);
@@ -464,9 +464,9 @@ class align : renderable {
     /** pad the right with spaces */
     pad : bool = true;
     /** hold the content to this width, or -1 */
-    width : _int64 = -1;
+    width : long = -1;
     /** the height to fill, or -1 */
-    height : _int64 = -1;
+    height : long = -1;
 
     align(inner: renderable, how: string) {
         if(how != "left" && how != "center" && how != "right") {
@@ -477,16 +477,16 @@ class align : renderable {
     }
 
     override def render(options: render_options) : list<segment> {
-        measured : _int64 = renderer.measure(inner, options).maximum;
-        limit : _int64 = measured;
+        measured : long = renderer.measure(inner, options).maximum;
+        limit : long = measured;
         if(width >= 0 && width < limit) { limit = width; }
         rendered := renderer.render(new constrain(inner, limit), options.reset_height());
         lines := segments.split_lines(rendered);
         shape := segments.get_shape(lines);
-        content_width : _int64 = shape[0];
-        content_height : _int64 = shape[1];
+        content_width : long = shape[0];
+        content_height : long = shape[1];
         lines = segments.set_shape(lines, content_width, content_height, null, false);
-        excess : _int64 = options.max_width - content_width;
+        excess : long = options.max_width - content_width;
         body := new list<segment>();
         foreach(line in lines) {
             if(excess <= 0) {
@@ -495,7 +495,7 @@ class align : renderable {
                 body.add_all(line);
                 if(pad) { body.add(new segment(code_points.spaces(excess), look)); }
             } else if(how == "center") {
-                left_space : _int64 = excess / 2;
+                left_space : long = excess / 2;
                 if(left_space > 0) { body.add(new segment(code_points.spaces(left_space), look)); }
                 body.add_all(line);
                 if(pad) { body.add(new segment(code_points.spaces(excess - left_space), look)); }
@@ -505,20 +505,20 @@ class align : renderable {
             }
             body.add(segment.line());
         }
-        blank_width : _int64 = options.max_width;
+        blank_width : long = options.max_width;
         if(width >= 0) { blank_width = width; }
-        vertical_height : _int64 = height;
+        vertical_height : long = height;
         if(vertical_height < 0) { vertical_height = options.height; }
         result := new list<segment>();
         if(vertical.size() > 0 && vertical_height >= 0) {
-            top_space : _int64 = 0;
-            bottom_space : _int64 = 0;
+            top_space : long = 0;
+            bottom_space : long = 0;
             if(vertical == "top") { bottom_space = vertical_height - content_height; }
             else if(vertical == "middle") { top_space = (vertical_height - content_height) / 2; bottom_space = vertical_height - top_space - content_height; }
             else { top_space = vertical_height - content_height; }
-            for(i : _int64 = 0; i < top_space; i++) { result.add(blank_line(blank_width)); }
+            for(i : long = 0; i < top_space; i++) { result.add(blank_line(blank_width)); }
             result.add_all(body);
-            for(i : _int64 = 0; i < bottom_space; i++) { result.add(blank_line(blank_width)); }
+            for(i : long = 0; i < bottom_space; i++) { result.add(blank_line(blank_width)); }
         } else {
             result.add_all(body);
         }
@@ -526,7 +526,7 @@ class align : renderable {
         return result;
     }
 
-    private def blank_line(width: _int64) : segment {
+    private def blank_line(width: long) : segment {
         if(pad) { return new segment(code_points.spaces(width) + "\n", look); }
         return segment.line();
     }

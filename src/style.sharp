@@ -20,28 +20,28 @@ import ( std.io, std.io.console )
  * Python's rich has Style, Go's lipgloss has Style, Java's JLine has AttributedStyle.
  */
 class style {
-    static const bold_bit : _int64 = 1;
-    static const dim_bit : _int64 = 2;
-    static const italic_bit : _int64 = 4;
-    static const underline_bit : _int64 = 8;
-    static const blink_bit : _int64 = 16;
-    static const blink2_bit : _int64 = 32;
-    static const reverse_bit : _int64 = 64;
-    static const conceal_bit : _int64 = 128;
-    static const strike_bit : _int64 = 256;
-    static const underline2_bit : _int64 = 512;
-    static const frame_bit : _int64 = 1024;
-    static const encircle_bit : _int64 = 2048;
-    static const overline_bit : _int64 = 4096;
+    static const bold_bit : long = 1;
+    static const dim_bit : long = 2;
+    static const italic_bit : long = 4;
+    static const underline_bit : long = 8;
+    static const blink_bit : long = 16;
+    static const blink2_bit : long = 32;
+    static const reverse_bit : long = 64;
+    static const conceal_bit : long = 128;
+    static const strike_bit : long = 256;
+    static const underline2_bit : long = 512;
+    static const frame_bit : long = 1024;
+    static const encircle_bit : long = 2048;
+    static const overline_bit : long = 4096;
 
     /** the text colour, or null for "not said" */
     foreground : color? = null;
     /** the background colour, or null for "not said" */
     background : color? = null;
     /** the attributes that are on, as bits */
-    attributes : _int64 = 0;
+    attributes : long = 0;
     /** the attributes that are said at all (on or off), as bits */
-    set_attributes : _int64 = 0;
+    set_attributes : long = 0;
     /** a link the text points at (OSC 8), or "" */
     link : string = "";
 
@@ -88,7 +88,7 @@ class style {
         return set_attributes == 0 && foreground == null && background == null && link.size() == 0;
     }
 
-    private def with_bit(bit: _int64, on: bool) : style {
+    private def with_bit(bit: long, on: bool) : style {
         made := copy();
         made.set_attributes = made.set_attributes | bit;
         if(on) { made.attributes = made.attributes | bit; } else { made.attributes = made.attributes - (made.attributes & bit); }
@@ -96,12 +96,12 @@ class style {
     }
 
     /** is the attribute `bit` on? (false also when it is not said) */
-    def has(bit: _int64) : bool {
+    def has(bit: long) : bool {
         return (attributes & set_attributes & bit) != 0;
     }
 
     /** is the attribute `bit` said (on or off)? */
-    def says(bit: _int64) : bool {
+    def says(bit: long) : bool {
         return (set_attributes & bit) != 0;
     }
 
@@ -186,9 +186,9 @@ class style {
     def bright_cyan() : style { return color(terminal#color.of(14)); }
     def bright_white() : style { return color(terminal#color.of(15)); }
     /** a new style with a 256-palette text colour */
-    def color256(number: _int64) : style { return color(terminal#color.of(number)); }
+    def color256(number: long) : style { return color(terminal#color.of(number)); }
     /** a new style with a true text colour */
-    def rgb(red: _int64, green: _int64, blue: _int64) : style { return color(terminal#color.rgb(red, green, blue)); }
+    def rgb(red: long, green: long, blue: long) : style { return color(terminal#color.rgb(red, green, blue)); }
 
     /** this style with `other` laid over it: what `other` says wins, what it does not say stays (rich's Style + Style) */
     def combine(other: style?) : style {
@@ -237,7 +237,7 @@ class style {
     /** the numbers of the SGR sequence for this style, separated by ';' ("1;31;40" for bold red on black); "" for nothing */
     def ansi_codes() : string {
         parts := new list<string>();
-        on : _int64 = attributes & set_attributes;
+        on : long = attributes & set_attributes;
         if((on & bold_bit) != 0) { parts.add("1"); }
         if((on & dim_bit) != 0) { parts.add("2"); }
         if((on & italic_bit) != 0) { parts.add("3"); }
@@ -294,7 +294,7 @@ class style {
         return io_strings.join(parts, " ");
     }
 
-    private def add_word(parts: list<string>, bit: _int64, word: string) {
+    private def add_word(parts: list<string>, bit: long, word: string) {
         if((set_attributes & bit) == 0) { return; }
         if((attributes & bit) != 0) { parts.add(word); } else { parts.add("not " + word); }
     }
@@ -306,13 +306,13 @@ class style {
         }
         names := color_names.names();
         numbers := color_names.numbers();
-        for(i : _int64 = 0; i < sizeof(numbers); i++) {
+        for(i : long = 0; i < sizeof(numbers); i++) {
             if(numbers[i] == c.number) { return names[i]; }
         }
         return "color(" + io_strings.int_to_string(c.number) + ")";
     }
 
-    private static def attribute_bit(word: string) : _int64 {
+    private static def attribute_bit(word: string) : long {
         when(word) {
             "bold", "b" -> { return bold_bit; }
             "dim", "d" -> { return dim_bit; }
@@ -341,8 +341,8 @@ class style {
         if(trimmed.size() == 0 || trimmed == "none") { return none(); }
         words := trimmed.split_whitespace();
         made := new style();
-        count : _int64 = sizeof(words);
-        i : _int64 = 0;
+        count : long = sizeof(words);
+        i : long = 0;
         while(i < count) {
             word := io_strings.to_lower(words[i]);
             i++;
@@ -352,7 +352,7 @@ class style {
                 i++;
             } else if(word == "not") {
                 if(i >= count) { throw new illegal_argument_exception("style: an attribute is expected after 'not'"); }
-                bit : _int64 = attribute_bit(io_strings.to_lower(words[i]));
+                bit : long = attribute_bit(io_strings.to_lower(words[i]));
                 if(bit == 0) { throw new illegal_argument_exception("style: expected an attribute after 'not', found \"" + words[i] + "\""); }
                 i++;
                 made.set_attributes = made.set_attributes | bit;
@@ -362,7 +362,7 @@ class style {
                 made.link = words[i];
                 i++;
             } else {
-                bit : _int64 = attribute_bit(word);
+                bit : long = attribute_bit(word);
                 if(bit != 0) {
                     made.set_attributes = made.set_attributes | bit;
                     made.attributes = made.attributes | bit;

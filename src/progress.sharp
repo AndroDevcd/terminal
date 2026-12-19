@@ -11,19 +11,19 @@ import ( std.io, std.io.console, std.math )
  */
 class progress_bar : renderable {
     /** the number of steps; a negative total means "unknown" and shows a pulse */
-    total : decimal = 100;
-    completed : decimal = 0;
+    total : double = 100;
+    completed : double = 0;
     /** the width in cells, or -1 for the whole width */
-    width : _int64 = -1;
+    width : long = -1;
     pulsing : bool = false;
     look : style;
     complete_look : style;
     finished_look : style;
     pulse_look : style;
     /** the time (seconds) the pulse is drawn for, or -1 for the clock */
-    animation_time : decimal = -1;
+    animation_time : double = -1;
 
-    progress_bar(total: decimal, completed: decimal, width: _int64) {
+    progress_bar(total: double, completed: double, width: long) {
         self->total = total;
         self->completed = completed;
         self->width = width;
@@ -38,7 +38,7 @@ class progress_bar : renderable {
     def pulse(on: bool) : self { pulsing = on; return self; }
 
     /** done out of total */
-    def update(done: decimal, steps: decimal) : self {
+    def update(done: double, steps: double) : self {
         completed = done;
         total = steps;
         return self;
@@ -50,56 +50,56 @@ class progress_bar : renderable {
         if(ascii) { bar = "-"; }
         result := new list<segment>();
         if(!ansi.is_enabled()) {
-            for(i : _int64 = 0; i < 10; i++) { result.add(new segment(bar, pulse_look)); }
-            for(i : _int64 = 0; i < 10; i++) { result.add(new segment(" ", look)); }
+            for(i : long = 0; i < 10; i++) { result.add(new segment(bar, pulse_look)); }
+            for(i : long = 0; i < 10; i++) { result.add(new segment(" ", look)); }
             return result;
         }
         fore : color = color.rgb(255, 0, 255);
         if(pulse_look.foreground != null) { fore = pulse_look.foreground!!.to_rgb(); }
         back : color = color.rgb(0, 0, 0);
         if(look.foreground != null) { back = look.foreground!!.to_rgb(); }
-        for(index : _int64 = 0; index < 20; index++) {
-            position : decimal = index / 20.0;
-            fade : decimal = 0.5 + cos(position * PI * 2) / 2.0;
+        for(index : long = 0; index < 20; index++) {
+            position : double = index / 20.0;
+            fade : double = 0.5 + cos(position * PI * 2) / 2.0;
             result.add(new segment(bar, style.of_color(fore.blend(back, fade))));
         }
         return result;
     }
 
     override def render(options: render_options) : list<segment> {
-        bar_width : _int64 = width;
+        bar_width : long = width;
         if(bar_width < 0 || bar_width > options.max_width) { bar_width = options.max_width; }
         ascii : bool = options.legacy_windows || options.ascii_only;
         result := new list<segment>();
         if(pulsing || total < 0) {
             pulse_parts := pulse_segments(ascii);
-            count : _int64 = pulse_parts.size();
-            current_time : decimal = animation_time;
-            if(current_time < 0) { current_time = nano_time().value / 1000000000.0; }
-            shift : _int64 = 0 - current_time * 15;
-            offset : _int64 = shift % count;
+            count : long = pulse_parts.size();
+            current_time : double = animation_time;
+            if(current_time < 0) { current_time = nano_time() / 1000000000.0; }
+            shift : long = 0 - current_time * 15;
+            offset : long = shift % count;
             if(offset < 0) { offset += count; }
-            for(i : _int64 = 0; i < bar_width; i++) {
+            for(i : long = 0; i < bar_width; i++) {
                 result.add(pulse_parts.at((offset + i) % count));
             }
             return result;
         }
-        done : decimal = completed;
+        done : double = completed;
         if(done < 0) { done = 0; }
         if(done > total) { done = total; }
         bar : string = "━"; half_right : string = "╸"; half_left : string = "╺";
         if(ascii) { bar = "-"; half_right = " "; half_left = " "; }
-        complete_halves : _int64 = bar_width * 2;
+        complete_halves : long = bar_width * 2;
         if(total > 0) { complete_halves = (bar_width * 2 * done) / total; }
-        bar_count : _int64 = complete_halves / 2;
-        half_bar_count : _int64 = complete_halves % 2;
+        bar_count : long = complete_halves / 2;
+        half_bar_count : long = complete_halves % 2;
         is_finished : bool = completed >= total;
         done_look : style = complete_look;
         if(is_finished) { done_look = finished_look; }
         if(bar_count > 0) { result.add(new segment(code_points.repeat_text(bar, bar_count), done_look)); }
         if(half_bar_count > 0) { result.add(new segment(half_right, done_look)); }
         if(ansi.is_enabled()) {
-            remaining : _int64 = bar_width - bar_count - half_bar_count;
+            remaining : long = bar_width - bar_count - half_bar_count;
             if(remaining > 0) {
                 if(half_bar_count == 0 && bar_count > 0) {
                     result.add(new segment(half_left, look));
@@ -123,27 +123,27 @@ class progress_bar : renderable {
  * through the progress it belongs to.
  */
 class progress_task {
-    id : _int64 = 0;
+    id : long = 0;
     description : string = "";
     /** the number of steps; has_total false means unknown */
-    total : decimal = 100;
+    total : double = 100;
     has_total : bool = true;
-    completed : decimal = 0;
+    completed : double = 0;
     /** the elapsed time when the task finished, or -1 */
-    finished_time : decimal = -1;
+    finished_time : double = -1;
     visible : bool = true;
     /** extra words a text column may show: {task.fields[name]} */
     fields : dictionary<string, string> = new dictionary<string, string>();
-    start_time : decimal = -1;
-    stop_time : decimal = -1;
+    start_time : double = -1;
+    stop_time : double = -1;
     /** the speed when the task finished, or -1 */
-    finished_speed : decimal = -1;
+    finished_speed : double = -1;
     /** the samples the speed is estimated from: when, and how much was done then */
-    sample_times : list<decimal> = new list<decimal>();
-    sample_steps : list<decimal> = new list<decimal>();
-    clock : ()(decimal);
+    sample_times : list<double> = new list<double>();
+    sample_steps : list<double> = new list<double>();
+    clock : ()(double);
 
-    progress_task(id: _int64, description: string, total: decimal, has_total: bool, completed: decimal, clock: ()(decimal)) {
+    progress_task(id: long, description: string, total: double, has_total: bool, completed: double, clock: ()(double)) {
         self->id = id;
         self->description = description;
         self->total = total;
@@ -153,7 +153,7 @@ class progress_task {
     }
 
     /** the time now, by the task's clock */
-    def now() : decimal {
+    def now() : double {
         return clock();
     }
 
@@ -163,13 +163,13 @@ class progress_task {
     }
 
     /** the steps left, or null while the total is unknown */
-    def remaining() : decimal? {
+    def remaining() : double? {
         if(!has_total) { return null; }
         return total - completed;
     }
 
     /** seconds since the start (up to the stop), or null before the start */
-    def elapsed() : decimal? {
+    def elapsed() : double? {
         if(start_time < 0) { return null; }
         if(stop_time >= 0) { return stop_time - start_time; }
         return now() - start_time;
@@ -181,27 +181,27 @@ class progress_task {
     }
 
     /** the part done, 0 to 100 */
-    def percentage() : decimal {
+    def percentage() : double {
         if(!has_total || total == 0) { return 0; }
-        part : decimal = (completed / total) * 100.0;
+        part : double = (completed / total) * 100.0;
         if(part > 100) { part = 100; }
         if(part < 0) { part = 0; }
         return part;
     }
 
     /** steps per second from the recent samples, or null when nothing can be said yet */
-    def speed() : decimal? {
+    def speed() : double? {
         if(start_time < 0) { return null; }
         if(sample_times.size() == 0) { return null; }
-        total_time : decimal = sample_times.last() - sample_times.first();
+        total_time : double = sample_times.last() - sample_times.first();
         if(total_time == 0) { return null; }
-        done : decimal = 0;
-        for(i : _int64 = 1; i < sample_steps.size(); i++) { done += sample_steps.at(i); }
+        done : double = 0;
+        for(i : long = 1; i < sample_steps.size(); i++) { done += sample_steps.at(i); }
         return done / total_time;
     }
 
     /** the seconds left at the current speed, or null when unknown */
-    def time_remaining() : decimal? {
+    def time_remaining() : double? {
         if(finished()) { return 0; }
         with(speed()) as rate {
             if(rate == 0) { return null; }
@@ -234,7 +234,7 @@ interface progress_column {
     def table_column() : table_column;
 
     /** seconds the shown value may be kept before it is rendered again, or -1 for every time */
-    def max_refresh() : decimal;
+    def max_refresh() : double;
 }
 
 /**
@@ -254,7 +254,7 @@ class progress_columns {
     static def words(format: string) : progress_column { return new text_progress_column(format, null) as progress_column; }
     static def words(format: string, look: style?) : progress_column { return new text_progress_column(format, look) as progress_column; }
     static def bar() : progress_column { return new bar_progress_column(40) as progress_column; }
-    static def bar(width: _int64) : progress_column { return new bar_progress_column(width) as progress_column; }
+    static def bar(width: long) : progress_column { return new bar_progress_column(width) as progress_column; }
     static def percentage() : progress_column { return new percentage_progress_column(false) as progress_column; }
     static def percentage(show_speed: bool) : progress_column { return new percentage_progress_column(show_speed) as progress_column; }
     static def remaining() : progress_column { return new remaining_progress_column(false, false) as progress_column; }
@@ -278,22 +278,22 @@ class progress_columns {
     }
 
     /** "h:mm:ss" of `seconds` */
-    static def clock_text(seconds: _int64) : string {
+    static def clock_text(seconds: long) : string {
         if(seconds < 0) { seconds = 0; }
-        hours : _int64 = seconds / 3600;
-        minutes : _int64 = (seconds % 3600) / 60;
-        secs : _int64 = seconds % 60;
+        hours : long = seconds / 3600;
+        minutes : long = (seconds % 3600) / 60;
+        secs : long = seconds % 60;
         return io_strings.int_to_string(hours) + ":" + two(minutes) + ":" + two(secs);
     }
 
     /** "mm:ss" of `seconds` */
-    static def compact_clock_text(seconds: _int64) : string {
-        minutes : _int64 = seconds / 60;
-        secs : _int64 = seconds % 60;
+    static def compact_clock_text(seconds: long) : string {
+        minutes : long = seconds / 60;
+        secs : long = seconds % 60;
         return two(minutes) + ":" + two(secs);
     }
 
-    private static def two(value: _int64) : string {
+    private static def two(value: long) : string {
         if(value < 10) { return "0" + io_strings.int_to_string(value); }
         return io_strings.int_to_string(value);
     }
@@ -330,7 +330,7 @@ class text_progress_column : progress_column {
         return new table_column("").no_wrap();
     }
 
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /** fixed words as a column: rich's plain string column (it does not ask the clock) */
@@ -349,27 +349,27 @@ class plain_progress_column : progress_column {
         return new table_column("").no_wrap();
     }
 
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /** the bar */
 class bar_progress_column : progress_column {
-    bar_width : _int64 = 40;
+    bar_width : long = 40;
     look : style = style.of().color256(237);
     complete_look : style = style.of().rgb(249, 38, 114);
     finished_look : style = style.of().rgb(114, 156, 31);
     pulse_look : style = style.of().rgb(249, 38, 114);
 
-    bar_progress_column(bar_width: _int64) {
+    bar_progress_column(bar_width: long) {
         self->bar_width = bar_width;
     }
 
     override def render(task: progress_task) : renderable {
-        total : decimal = -1;
+        total : double = -1;
         if(task.has_total) { total = task.total; if(total < 0) { total = 0; } }
-        done : decimal = task.completed;
+        done : double = task.completed;
         if(done < 0) { done = 0; }
-        width : _int64 = bar_width;
+        width : long = bar_width;
         if(width >= 0 && width < 1) { width = 1; }
         bar := new progress_bar(total, done, width);
         bar.pulsing = !task.started();
@@ -382,7 +382,7 @@ class bar_progress_column : progress_column {
     }
 
     override def table_column() : table_column { return new table_column(""); }
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /** the percentage, "  0%" to "100%", magenta */
@@ -394,14 +394,14 @@ class percentage_progress_column : progress_column {
     }
 
     /** the speed as rich writes it: "5.0 it/s", "5.0×10³ it/s"; "" for null */
-    static def speed_text(speed: decimal?) : text {
+    static def speed_text(speed: double?) : text {
         look := style.of().magenta();
         if(speed == null) { return new text("", look); }
-        value : decimal = speed!!;
+        value : double = speed!!;
         suffixes := new list<string>();
         suffixes.add(""); suffixes.add("×10³"); suffixes.add("×10⁶"); suffixes.add("×10⁹"); suffixes.add("×10¹²");
-        whole : _int64 = value;
-        unit : _int64 = filesize.unit_of(whole, suffixes, 1000);
+        whole : long = value;
+        unit : long = filesize.unit_of(whole, suffixes, 1000);
         suffix : string = filesize.suffix_of(whole, suffixes, 1000);
         return new text(filesize.fixed_with_commas(value / unit, 1) + suffix + " it/s", look);
     }
@@ -412,14 +412,14 @@ class percentage_progress_column : progress_column {
             return speed_text(task.speed());
         }
         if(!task.has_total) { return new text("", style.of().magenta()); }
-        percent : _int64 = filesize.round_half_even(task.percentage());
+        percent : long = filesize.round_half_even(task.percentage());
         words := io_strings.int_to_string(percent);
         while(words.size() < 3) { words = " " + words; }
         return new text(words + "%", style.of().magenta());
     }
 
     override def table_column() : table_column { return new table_column("").no_wrap(); }
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /** the time remaining, "-:--:--" until it can be estimated, cyan */
@@ -433,7 +433,7 @@ class remaining_progress_column : progress_column {
     }
 
     override def render(task: progress_task) : renderable {
-        task_time : decimal? = null;
+        task_time : double? = null;
         look : style = style.of().cyan();
         if(elapsed_when_finished && task.finished()) {
             task_time = task.finished_time;
@@ -446,28 +446,28 @@ class remaining_progress_column : progress_column {
             if(compact) { return new text("--:--", look); }
             return new text("-:--:--", look);
         }
-        seconds : _int64 = task_time!!;
+        seconds : long = task_time!!;
         if(compact && seconds < 3600) { return new text(progress_columns.compact_clock_text(seconds), look); }
         return new text(progress_columns.clock_text(seconds), look);
     }
 
     override def table_column() : table_column { return new table_column(""); }
-    override def max_refresh() : decimal { return 0.5; }
+    override def max_refresh() : double { return 0.5; }
 }
 
 /** the time elapsed, yellow */
 class elapsed_progress_column : progress_column {
     override def render(task: progress_task) : renderable {
         look := style.of().yellow();
-        elapsed : decimal? = task.elapsed();
+        elapsed : double? = task.elapsed();
         if(task.finished()) { elapsed = task.finished_time; }
         if(elapsed == null) { return new text("-:--:--", look); }
-        seconds : _int64 = elapsed!!;
+        seconds : long = elapsed!!;
         return new text(progress_columns.clock_text(seconds), look);
     }
 
     override def table_column() : table_column { return new table_column(""); }
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /** the completed steps (or the total) as a file size, green */
@@ -482,15 +482,15 @@ class file_size_progress_column : progress_column {
         look := style.of().green();
         if(of_total) {
             if(!task.has_total) { return new text("", look); }
-            whole : _int64 = task.total;
+            whole : long = task.total;
             return new text(filesize.si(whole), look);
         }
-        done : _int64 = task.completed;
+        done : long = task.completed;
         return new text(filesize.si(done), look);
     }
 
     override def table_column() : table_column { return new table_column(""); }
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /** "done/total unit", green */
@@ -502,42 +502,42 @@ class download_progress_column : progress_column {
     }
 
     override def render(task: progress_task) : renderable {
-        done : _int64 = task.completed;
-        base_size : _int64 = done;
+        done : long = task.completed;
+        base_size : long = done;
         if(task.has_total) { base_size = task.total; }
         suffixes := filesize.si_suffixes();
-        radix : _int64 = 1000;
+        radix : long = 1000;
         if(binary_units) { suffixes = filesize.binary_suffixes(); radix = 1024; }
-        unit : _int64 = filesize.unit_of(base_size, suffixes, radix);
+        unit : long = filesize.unit_of(base_size, suffixes, radix);
         suffix : string = filesize.suffix_of(base_size, suffixes, radix);
-        precision : _int64 = 1;
+        precision : long = 1;
         if(unit == 1) { precision = 0; }
         done_text := filesize.fixed_with_commas(done / (unit * 1.0), precision);
         total_text : string = "?";
         if(task.has_total) {
-            whole : _int64 = task.total;
+            whole : long = task.total;
             total_text = filesize.fixed_with_commas(whole / (unit * 1.0), precision);
         }
         return new text(done_text + "/" + total_text + " " + suffix, style.of().green());
     }
 
     override def table_column() : table_column { return new table_column(""); }
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /** the speed as a file size per second, red */
 class transfer_speed_progress_column : progress_column {
     override def render(task: progress_task) : renderable {
         look := style.of().red();
-        speed : decimal? = task.speed();
+        speed : double? = task.speed();
         if(task.finished_speed >= 0) { speed = task.finished_speed; }
         if(speed == null) { return new text("?", look); }
-        whole : _int64 = speed!!;
+        whole : long = speed!!;
         return new text(filesize.si(whole) + "/s", look);
     }
 
     override def table_column() : table_column { return new table_column(""); }
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /** "done/total" with the done part padded to the total's width, green */
@@ -549,16 +549,16 @@ class m_of_n_progress_column : progress_column {
     }
 
     override def render(task: progress_task) : renderable {
-        done : _int64 = task.completed;
+        done : long = task.completed;
         total_text : string = "?";
-        if(task.has_total) { whole : _int64 = task.total; total_text = io_strings.int_to_string(whole); }
+        if(task.has_total) { whole : long = task.total; total_text = io_strings.int_to_string(whole); }
         done_text := io_strings.int_to_string(done);
         while(done_text.size() < total_text.size()) { done_text = " " + done_text; }
         return new text(done_text + separator + total_text, style.of().green());
     }
 
     override def table_column() : table_column { return new table_column(""); }
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /** a spinner while the task runs, a space when it is finished, green */
@@ -573,7 +573,7 @@ class spinner_progress_column : progress_column {
     /** another animation */
     def kind(name: string) : self { animation.kind(name); return self; }
     /** another speed */
-    def speed(factor: decimal) : self { animation.speed(factor); return self; }
+    def speed(factor: double) : self { animation.speed(factor); return self; }
 
     override def render(task: progress_task) : renderable {
         if(task.finished()) { return finished_text; }
@@ -581,7 +581,7 @@ class spinner_progress_column : progress_column {
     }
 
     override def table_column() : table_column { return new table_column(""); }
-    override def max_refresh() : decimal { return -1; }
+    override def max_refresh() : double { return -1; }
 }
 
 /**
@@ -609,24 +609,24 @@ class progress : renderable {
 
     column_list : list<progress_column>;
     tasks : list<progress_task> = new list<progress_task>();
-    private next_id : _int64 = 0;
-    clock_source : ()(decimal)? = null;
+    private next_id : long = 0;
+    clock_source : ()(double)? = null;
     auto_refreshing : bool = true;
     /** true: every advance() and update() redraws the display */
     refresh_on_advance : bool = false;
-    refresh_per_second : decimal = 10;
+    refresh_per_second : double = 10;
     /** seconds of samples the speed is estimated from */
-    speed_estimate_period : decimal = 30;
+    speed_estimate_period : double = 30;
     transient_display : bool = false;
     disabled : bool = false;
     expanding : bool = false;
     private started_flag : bool = false;
-    private last_height : _int64 = 0;
+    private last_height : long = 0;
     private shape_known : bool = false;
     private last_live : string = "";
     private out : (string)()? = null;
     private runner : thread? = null;
-    private cache_time : dictionary<string, decimal> = new dictionary<string, decimal>();
+    private cache_time : dictionary<string, double> = new dictionary<string, double>();
     private cache_cell : dictionary<string, renderable> = new dictionary<string, renderable>();
 
     progress() {
@@ -654,11 +654,11 @@ class progress : renderable {
     /** one more column at the right */
     def add_column(item: progress_column) : self { column_list.add(item); return self; }
     /** the clock in seconds (for tests; the real time otherwise) */
-    def clock(source: ()(decimal)) : self { clock_source = source; return self; }
+    def clock(source: ()(double)) : self { clock_source = source; return self; }
     /** redrawn from a background thread (true, the default) or only by refresh() and advance() */
     def auto_refresh(on: bool) : self { auto_refreshing = on; return self; }
     /** redraws per second */
-    def refresh_rate(per_second: decimal) : self { refresh_per_second = per_second; return self; }
+    def refresh_rate(per_second: double) : self { refresh_per_second = per_second; return self; }
     /** every advance() and update() redraws the display (for a display without the background thread) */
     def on_advance() : self { refresh_on_advance = true; return self; }
     def on_advance(on: bool) : self { refresh_on_advance = on; return self; }
@@ -674,9 +674,9 @@ class progress : renderable {
     def output(sink: (string)()) : self { out = sink; return self; }
 
     /** the time now in seconds */
-    def now() : decimal {
+    def now() : double {
         if(clock_source != null) { return clock_source!!(); }
-        return nano_time().value / 1000000000.0;
+        return nano_time() / 1000000000.0;
     }
 
     private def write(text: string) {
@@ -686,7 +686,7 @@ class progress : renderable {
     /* ---------------------------------------------------------------- tasks */
 
     /** one more task with `total` steps, started at once; the task is returned */
-    def add_task(description: string, total: decimal) : progress_task {
+    def add_task(description: string, total: double) : progress_task {
         return add_task(description, total, true, true, 0, true);
     }
 
@@ -701,11 +701,11 @@ class progress : renderable {
     }
 
     /** one more task, every setting given: total (has_total false for unknown), start now, steps done, shown */
-    def add_task(description: string, total: decimal, has_total: bool, start: bool, completed: decimal, visible: bool) : progress_task {
+    def add_task(description: string, total: double, has_total: bool, start: bool, completed: double, visible: bool) : progress_task {
         me := self;
         made : progress_task;
         lock(self) {
-            made = new progress_task(next_id, description, total, has_total, completed, { -> (decimal) return me.now(); });
+            made = new progress_task(next_id, description, total, has_total, completed, { -> (double) return me.now(); });
             made.visible = visible;
             tasks.add(made);
             if(start) { made.start_time = now(); }
@@ -716,7 +716,7 @@ class progress : renderable {
     }
 
     /** the task with this id. Throws illegal_argument_exception for an unknown one. */
-    def task(id: _int64) : progress_task {
+    def task(id: long) : progress_task {
         foreach(t in tasks) { if(t.id == id) { return t; } }
         throw new illegal_argument_exception("progress: no task with the id " + io_strings.int_to_string(id));
     }
@@ -734,16 +734,16 @@ class progress : renderable {
     }
 
     /** the ids of the tasks, in order */
-    def task_ids() : list<_int64> {
-        result := new list<_int64>();
+    def task_ids() : list<long> {
+        result := new list<long>();
         foreach(t in tasks) { result.add(t.id); }
         return result;
     }
 
     /** the task taken out of the display */
-    def remove_task(id: _int64) : self {
+    def remove_task(id: long) : self {
         lock(self) {
-            for(i : _int64 = 0; i < tasks.size(); i++) {
+            for(i : long = 0; i < tasks.size(); i++) {
                 if(tasks.at(i).id == id) { tasks.remove_at(i); break; }
             }
         }
@@ -765,15 +765,15 @@ class progress : renderable {
     /** the task's clock stops: the elapsed time freezes */
     def stop_task(t: progress_task) : self {
         lock(self) {
-            current_time : decimal = now();
+            current_time : double = now();
             if(t.start_time < 0) { t.start_time = current_time; }
             t.stop_time = current_time;
         }
         return self;
     }
 
-    private def drop_old_samples(t: progress_task, current_time: decimal) {
-        old_sample_time : decimal = current_time - speed_estimate_period;
+    private def drop_old_samples(t: progress_task, current_time: double) {
+        old_sample_time : double = current_time - speed_estimate_period;
         while(t.sample_times.size() > 0 && t.sample_times.first() < old_sample_time) {
             t.sample_times.remove_at(0);
             t.sample_steps.remove_at(0);
@@ -790,8 +790,8 @@ class progress : renderable {
     }
 
     /** `steps` more done on the task */
-    def advance(t: progress_task, steps: decimal) : self {
-        current_time : decimal = now();
+    def advance(t: progress_task, steps: double) : self {
+        current_time : double = now();
         lock(self) {
             t.completed += steps;
             drop_old_samples(t, current_time);
@@ -805,19 +805,19 @@ class progress : renderable {
     }
 
     /** `steps` more done on the task with this id */
-    def advance(id: _int64, steps: decimal) : self { return advance(task(id), steps); }
+    def advance(id: long, steps: double) : self { return advance(task(id), steps); }
     /** `steps` more done on the task called `description` */
-    def advance(description: string, steps: decimal) : self { return advance(task(description), steps); }
+    def advance(description: string, steps: double) : self { return advance(task(description), steps); }
     /** `steps` more done on the first task */
-    def advance(steps: decimal) : self { return advance(first_task(), steps); }
+    def advance(steps: double) : self { return advance(first_task(), steps); }
     /** one more step on the first task */
     def advance() : self { return advance(first_task(), 1); }
 
     /** the task's steps done set to `completed` */
-    def update(t: progress_task, completed: decimal) : self {
-        current_time : decimal = now();
+    def update(t: progress_task, completed: double) : self {
+        current_time : double = now();
         lock(self) {
-            before : decimal = t.completed;
+            before : double = t.completed;
             t.completed = completed;
             drop_old_samples(t, current_time);
             if(completed - before > 0) {
@@ -830,11 +830,11 @@ class progress : renderable {
         return self;
     }
 
-    def update(id: _int64, completed: decimal) : self { return update(task(id), completed); }
-    def update(description: string, completed: decimal) : self { return update(task(description), completed); }
+    def update(id: long, completed: double) : self { return update(task(id), completed); }
+    def update(description: string, completed: double) : self { return update(task(description), completed); }
 
     /** the task's total changed (its speed samples start over). Like every change, it reads the clock once, as rich's update does. */
-    def set_total(t: progress_task, total: decimal) : self {
+    def set_total(t: progress_task, total: double) : self {
         now();
         lock(self) {
             if(!t.has_total || total != t.total) {
@@ -862,8 +862,8 @@ class progress : renderable {
     }
 
     /** the task back at the start: `completed` steps done, started again when `start` */
-    def reset(t: progress_task, start: bool, completed: decimal) : self {
-        current_time : decimal = now();
+    def reset(t: progress_task, start: bool, completed: double) : self {
+        current_time : double = now();
         lock(self) {
             t.reset_progress();
             if(start) { t.start_time = current_time; } else { t.start_time = -1; }
@@ -886,7 +886,7 @@ class progress : renderable {
         foreach(t in shown) {
             if(!t.visible) { continue; }
             cells := new list<renderable>();
-            for(c : _int64 = 0; c < column_list.size(); c++) {
+            for(c : long = 0; c < column_list.size(); c++) {
                 cells.add(cell_of(c, column_list.at(c), t));
             }
             grid.add_row(cells);
@@ -895,10 +895,10 @@ class progress : renderable {
     }
 
     /** the column's cell for the task, kept for max_refresh seconds while nothing is done yet */
-    private def cell_of(index: _int64, column: progress_column, t: progress_task) : renderable {
+    private def cell_of(index: long, column: progress_column, t: progress_task) : renderable {
         if(column is plain_progress_column) { return column.render(t); }
-        current_time : decimal = t.now();
-        keep : decimal = column.max_refresh();
+        current_time : double = t.now();
+        keep : double = column.max_refresh();
         key := io_strings.int_to_string(index) + ":" + io_strings.int_to_string(t.id);
         if(keep >= 0 && t.completed == 0 && cache_time.contains_key(key)) {
             if(cache_time[key] + keep > current_time) { return cache_cell[key]; }
@@ -928,7 +928,7 @@ class progress : renderable {
         last_height = lines.size();
         shape_known = true;
         buf := new char_buffer(256);
-        for(i : _int64 = 0; i < lines.size(); i++) {
+        for(i : long = 0; i < lines.size(); i++) {
             buf.append(segments.to_string(lines.at(i)));
             if(i < lines.size() - 1) { buf.append("\n"); }
         }
@@ -942,7 +942,7 @@ class progress : renderable {
         esc := io_strings.from_char(27);
         buf := new char_buffer(32);
         buf.append("\r" + esc + "[2K");
-        for(i : _int64 = 1; i < last_height; i++) { buf.append(esc + "[1A" + esc + "[2K"); }
+        for(i : long = 1; i < last_height; i++) { buf.append(esc + "[1A" + esc + "[2K"); }
         return buf.build();
     }
 
@@ -952,7 +952,7 @@ class progress : renderable {
         esc := io_strings.from_char(27);
         buf := new char_buffer(32);
         buf.append("\r");
-        for(i : _int64 = 0; i < last_height; i++) { buf.append(esc + "[1A" + esc + "[2K"); }
+        for(i : long = 0; i < last_height; i++) { buf.append(esc + "[1A" + esc + "[2K"); }
         return buf.build();
     }
 
@@ -981,7 +981,7 @@ class progress : renderable {
             if(auto_refreshing) {
                 me := self;
                 made := new thread("terminal progress", 1, { args: object[] -> (int)
-                    pause : _int64 = 1000 / me.refresh_per_second;
+                    pause : long = 1000 / me.refresh_per_second;
                     if(pause < 1) { pause = 1; }
                     while(me.is_started()) {
                         thread.sleep(pause);
@@ -1045,7 +1045,7 @@ class progress : renderable {
 }
 
 /** inside terminal.progress { }: one more task with `total` steps */
-def task(description: string, total: decimal) : progress_task {
+def task(description: string, total: double) : progress_task {
     return progress.current().add_task(description, total);
 }
 
@@ -1074,7 +1074,7 @@ def description() { progress_column_words.current().add_column(progress_columns.
 /** inside progress.columns { }: the bar, 40 cells wide */
 def bar() { progress_column_words.current().add_column(progress_columns.bar()); }
 /** inside progress.columns { }: the bar, `width` cells wide (-1 for the whole width) */
-def bar(width: _int64) { progress_column_words.current().add_column(progress_columns.bar(width)); }
+def bar(width: long) { progress_column_words.current().add_column(progress_columns.bar(width)); }
 /** inside progress.columns { }: the percentage */
 def percentage() { progress_column_words.current().add_column(progress_columns.percentage()); }
 /** inside progress.columns { }: the time remaining */

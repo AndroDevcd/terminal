@@ -44,7 +44,7 @@ tests "terminal.style" {
         names := new string[] { "empty", "red", "not bold", "bold red on black", "bold link", "short words", "none" };
         words := new string[] { "", "red", "not bold", "bold red on black", "bold link https://example.org", "b i u", "none" };
         wanted := new string[] { "none", "red", "not bold", "bold red on black", "bold link https://example.org", "bold italic underline", "none" };
-        for(i : _int64 = 0; i < sizeof(names); i++) {
+        for(i : long = 0; i < sizeof(names); i++) {
             got := style.parse(words[i]).to_words();
             if(got != wanted[i]) { note_failure(failures, names[i], wanted[i], got); }
         }
@@ -56,7 +56,7 @@ tests "terminal.style" {
     test "parse refuses words that are not a style" {
         failures := new list<string>();
         bad := new string[] { "on", "on nothing", "rgb(999,999,999)", "not monkey", "link" };
-        for(i : _int64 = 0; i < sizeof(bad); i++) {
+        for(i : long = 0; i < sizeof(bad); i++) {
             refused : bool = false;
             try { style.parse(bad[i]); } catch(e: illegal_argument_exception) { refused = true; }
             if(!refused) { failures.add(bad[i]); }
@@ -85,7 +85,7 @@ tests "terminal.style" {
         names := new string[] { "red", "bright_blue", "grey23", "default", "#ff8800", "rgb(249,38,114)", "color(237)", "white" };
         fore := new string[] { "31", "94", "38;5;237", "39", "38;2;255;136;0", "38;2;249;38;114", "38;5;237", "37" };
         back := new string[] { "41", "104", "48;5;237", "49", "48;2;255;136;0", "48;2;249;38;114", "48;5;237", "47" };
-        for(i : _int64 = 0; i < sizeof(names); i++) {
+        for(i : long = 0; i < sizeof(names); i++) {
             c := color.parse(names[i]);
             if(c.ansi_codes(true) != fore[i] || c.ansi_codes(false) != back[i]) {
                 note_failure(failures, names[i], fore[i] + " / " + back[i], c.ansi_codes(true) + " / " + c.ansi_codes(false));
@@ -100,7 +100,7 @@ tests "terminal.style" {
     test "colours that are not colours are refused" {
         failures := new list<string>();
         bad := new string[] { "nosuchcolor", "color(256)", "rgb(1,2)", "#12345", "rgb(300,0,0)" };
-        for(i : _int64 = 0; i < sizeof(bad); i++) {
+        for(i : long = 0; i < sizeof(bad); i++) {
             refused : bool = false;
             try { color.parse(bad[i]); } catch(e: illegal_argument_exception) { refused = true; }
             if(!refused) { failures.add(bad[i]); }

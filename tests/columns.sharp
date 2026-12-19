@@ -52,7 +52,7 @@ def render_all() : string {
 /** four small panels in expanded columns, aligned `how` ("" for none) */
 def panels_aligned(how: string) : columns {
     c := new columns();
-    for(i : _int64 = 0; i < 4; i++) {
+    for(i : long = 0; i < 4; i++) {
         c.add(terminal.panel("foo").fit().box(box.square()).padding(0) as renderable);
     }
     c.expand(true);

@@ -8,13 +8,13 @@ import ( std.io )
  * Used to blend colours for the pulsing progress bar. Everything is static.
  */
 class color_palette {
-    private static def level(index: _int64) : _int64 {
+    private static def level(index: long) : long {
         if(index == 0) { return 0; }
         return 55 + index * 40;
     }
 
     /** palette colour `number` (0..255) as a true colour */
-    static def of(number: _int64) : color {
+    static def of(number: long) : color {
         if(number < 16) {
             when(number) {
                 0 -> { return color.rgb(0, 0, 0); }
@@ -36,10 +36,10 @@ class color_palette {
             return color.rgb(255, 255, 255);
         }
         if(number < 232) {
-            index : _int64 = number - 16;
+            index : long = number - 16;
             return color.rgb(level(index / 36), level((index / 6) % 6), level(index % 6));
         }
-        grey : _int64 = 8 + (number - 232) * 10;
+        grey : long = 8 + (number - 232) * 10;
         return color.rgb(grey, grey, grey);
     }
 }

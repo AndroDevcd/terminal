@@ -4,7 +4,7 @@ import ( std.io, std.text )
 
 /**
  * Texts as arrays of code points. A Sharp string is UTF-8 bytes; the renderers here count, cut and pad text by
- * characters and by terminal cells, so they work on `_int64[]` arrays of code points (one number per character,
+ * characters and by terminal cells, so they work on `long[]` arrays of code points (one number per character,
  * what Python's `str` indexes) and turn them back into strings at the end.
  *
  *     points := code_points.of("héllo");          // [104, 233, 108, 108, 111]
@@ -15,67 +15,67 @@ import ( std.io, std.text )
  */
 class code_points {
     /** the code points of `text` (ill-formed bytes become U+FFFD, as std.text utf8 does it) */
-    static def of(text: string) : _int64[] {
-        if(sizeof(text.data) == 0) { return new _int64[0]; }
+    static def of(text: string) : long[] {
+        if(sizeof(text.data) == 0) { return new long[0]; }
         return utf8.code_points(text);
     }
 
     /** the string of `points` */
-    static def to_string(points: _int64[]) : string {
+    static def to_string(points: long[]) : string {
         if(sizeof(points) == 0) { return ""; }
         return utf8.from_code_points(points);
     }
 
     /** the string of `points` from `start` up to (not including) `end` */
-    static def to_string(points: _int64[], start: _int64, end: _int64) : string {
+    static def to_string(points: long[], start: long, end: long) : string {
         return to_string(slice(points, start, end));
     }
 
     /** the points from `start` up to (not including) `end`; the bounds are clamped to the array */
-    static def slice(points: _int64[], start: _int64, end: _int64) : _int64[] {
-        n : _int64 = sizeof(points);
+    static def slice(points: long[], start: long, end: long) : long[] {
+        n : long = sizeof(points);
         if(start < 0) { start = 0; }
         if(end > n) { end = n; }
-        if(end <= start) { return new _int64[0]; }
-        result := new _int64[end - start];
-        for(i : _int64 = start; i < end; i++) {
+        if(end <= start) { return new long[0]; }
+        result := new long[end - start];
+        for(i : long = start; i < end; i++) {
             result[i - start] = points[i];
         }
         return result;
     }
 
     /** `a` followed by `b` */
-    static def concat(a: _int64[], b: _int64[]) : _int64[] {
-        na : _int64 = sizeof(a);
-        nb : _int64 = sizeof(b);
-        result := new _int64[na + nb];
-        for(i : _int64 = 0; i < na; i++) { result[i] = a[i]; }
-        for(i : _int64 = 0; i < nb; i++) { result[na + i] = b[i]; }
+    static def concat(a: long[], b: long[]) : long[] {
+        na : long = sizeof(a);
+        nb : long = sizeof(b);
+        result := new long[na + nb];
+        for(i : long = 0; i < na; i++) { result[i] = a[i]; }
+        for(i : long = 0; i < nb; i++) { result[na + i] = b[i]; }
         return result;
     }
 
     /** `count` copies of the point `point` */
-    static def repeated(point: _int64, count: _int64) : _int64[] {
-        if(count <= 0) { return new _int64[0]; }
-        result := new _int64[count];
-        for(i : _int64 = 0; i < count; i++) { result[i] = point; }
+    static def repeated(point: long, count: long) : long[] {
+        if(count <= 0) { return new long[0]; }
+        result := new long[count];
+        for(i : long = 0; i < count; i++) { result[i] = point; }
         return result;
     }
 
     /** `count` spaces as a string */
-    static def spaces(count: _int64) : string {
+    static def spaces(count: long) : string {
         if(count <= 0) { return ""; }
         return io_strings.repeat(" ", count);
     }
 
     /** the text `piece` repeated `count` times */
-    static def repeat_text(piece: string, count: _int64) : string {
+    static def repeat_text(piece: string, count: long) : string {
         if(count <= 0) { return ""; }
         return io_strings.repeat(piece, count);
     }
 
     /** true when the point is white space as Python's str.isspace / \s sees it */
-    static def is_space(point: _int64) : bool {
+    static def is_space(point: long) : bool {
         if(point == 32 || (point >= 9 && point <= 13) || (point >= 28 && point <= 31)) { return true; }
         if(point == 0x85 || point == 0xA0 || point == 0x1680 || (point >= 0x2000 && point <= 0x200A)) { return true; }
         if(point == 0x2028 || point == 0x2029 || point == 0x202F || point == 0x205F || point == 0x3000) { return true; }
@@ -83,49 +83,49 @@ class code_points {
     }
 
     /** the number of points at the end of `points` that are white space */
-    static def trailing_spaces(points: _int64[]) : _int64 {
-        n : _int64 = sizeof(points);
-        count : _int64 = 0;
+    static def trailing_spaces(points: long[]) : long {
+        n : long = sizeof(points);
+        count : long = 0;
         while(count < n && is_space(points[n - 1 - count])) { count++; }
         return count;
     }
 
     /** `points` without white space at its end */
-    static def rstrip(points: _int64[]) : _int64[] {
+    static def rstrip(points: long[]) : long[] {
         return slice(points, 0, sizeof(points) - trailing_spaces(points));
     }
 
     /** the index of the first `point` in `points` at or after `from`, or -1 */
-    static def index_of(points: _int64[], point: _int64, from: _int64) : _int64 {
-        n : _int64 = sizeof(points);
-        for(i : _int64 = from; i < n; i++) {
+    static def index_of(points: long[], point: long, from: long) : long {
+        n : long = sizeof(points);
+        for(i : long = from; i < n; i++) {
             if(points[i] == point) { return i; }
         }
         return -1;
     }
 
     /** true when `points` holds `point` */
-    static def contains(points: _int64[], point: _int64) : bool {
+    static def contains(points: long[], point: long) : bool {
         return index_of(points, point, 0) >= 0;
     }
 
     /** true when the two arrays hold the same points */
-    static def same(a: _int64[], b: _int64[]) : bool {
+    static def same(a: long[], b: long[]) : bool {
         if(sizeof(a) != sizeof(b)) { return false; }
-        for(i : _int64 = 0; i < sizeof(a); i++) {
+        for(i : long = 0; i < sizeof(a); i++) {
             if(a[i] != b[i]) { return false; }
         }
         return true;
     }
 
     /** the index where `needle` starts in `points` at or after `from`, or -1 */
-    static def find(points: _int64[], needle: _int64[], from: _int64) : _int64 {
-        n : _int64 = sizeof(points);
-        m : _int64 = sizeof(needle);
+    static def find(points: long[], needle: long[], from: long) : long {
+        n : long = sizeof(points);
+        m : long = sizeof(needle);
         if(m == 0) { return -1; }
-        for(i : _int64 = from; i + m <= n; i++) {
+        for(i : long = from; i + m <= n; i++) {
             ok : bool = true;
-            for(j : _int64 = 0; j < m; j++) {
+            for(j : long = 0; j < m; j++) {
                 if(points[i + j] != needle[j]) { ok = false; break; }
             }
             if(ok) { return i; }
@@ -135,17 +135,17 @@ class code_points {
 
     /** `text` without the control characters rich strips (bell, backspace, vertical tab, form feed, carriage return) */
     static def strip_control_codes(text: string) : string {
-        d : _int8[] = text.data!!;
-        n : _int64 = sizeof(d);
+        d : char[] = text.data!!;
+        n : long = sizeof(d);
         clean : bool = true;
-        for(i : _int64 = 0; i < n; i++) {
-            c : _int64 = d[i];
+        for(i : long = 0; i < n; i++) {
+            c : long = d[i];
             if(c == 7 || c == 8 || c == 11 || c == 12 || c == 13) { clean = false; break; }
         }
         if(clean) { return text; }
         buf := new char_buffer(n);
-        for(i : _int64 = 0; i < n; i++) {
-            c : _int64 = d[i];
+        for(i : long = 0; i < n; i++) {
+            c : long = d[i];
             if(c == 7 || c == 8 || c == 11 || c == 12 || c == 13) { continue; }
             buf.append_char(c);
         }

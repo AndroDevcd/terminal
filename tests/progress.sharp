@@ -10,27 +10,27 @@ import ( std.testing, std.io, terminal, terminal_tests_support, terminal_tests_e
 
 /** a clock that gives 0, 1, 2, ... on each call (rich's MockClock with auto=True), or stands still */
 class ticking_clock {
-    time : decimal = 0;
+    time : double = 0;
     auto : bool = true;
 
     ticking_clock(auto: bool) {
         self->auto = auto;
     }
 
-    def now() : decimal {
-        value : decimal = time;
+    def now() : double {
+        value : double = time;
         if(auto) { time += 1; }
         return value;
     }
 
-    def tick(by: decimal) {
+    def tick(by: double) {
         time += by;
     }
 }
 
 /** a task at time 1 with 100 steps and 20 done, as rich's tests make it */
 def task_at_one() : progress_task {
-    return new progress_task(1, "test", 100, true, 20, { -> (decimal) return 1.0; });
+    return new progress_task(1, "test", 100, true, 20, { -> (double) return 1.0; });
 }
 
 /** a list of this one column */
@@ -55,7 +55,7 @@ def cell_ansi(column: progress_column, task: progress_task) : string {
 /** rich's make_progress(): four tasks, one hidden, one removed, one finished, auto refresh off, output captured */
 def make_progress(sink: string_builder) : progress {
     clock := new ticking_clock(true);
-    p := new progress().auto_refresh(false).clock({ -> (decimal) return clock.now(); }).output({ s -> sink.append(s); });
+    p := new progress().auto_refresh(false).clock({ -> (double) return clock.now(); }).output({ s -> sink.append(s); });
     p.add_task("foo");
     task2 := p.add_task("bar", 30);
     p.advance(task2, 16);
@@ -103,10 +103,10 @@ tests "terminal.progress" {
 
     test "the compact time remaining" {
         failures := new list<string>();
-        remaining := new decimal[] { -1, 0, 59, 71, 4210 };
+        remaining := new double[] { -1, 0, 59, 71, 4210 };
         wanted := new string[] { "--:--", "00:00", "00:59", "01:11", "1:10:10" };
-        for(i : _int64 = 0; i < sizeof(remaining); i++) {
-            task := new progress_task(1, "test", 100, true, 0, { -> (decimal) return 0.0; });
+        for(i : long = 0; i < sizeof(remaining); i++) {
+            task := new progress_task(1, "test", 100, true, 0, { -> (double) return 0.0; });
             if(remaining[i] >= 0) {
                 task.start_time = 0;
                 task.sample_times.add(0); task.sample_steps.add(0);
@@ -121,7 +121,7 @@ tests "terminal.progress" {
     }
 
     test "the time remaining shows the elapsed time once finished, when asked" {
-        task := new progress_task(1, "test", 100, true, 100, { -> (decimal) return 0.0; });
+        task := new progress_task(1, "test", 100, true, 100, { -> (double) return 0.0; });
         task.finished_time = 71;
         expect(cell_text(progress_columns.remaining(false, true), task)).should_be("0:01:11");
     }
@@ -129,7 +129,7 @@ tests "terminal.progress" {
     test "the spinner column turns with the clock and follows a speed change" {
         clock := new ticking_clock(false);
         clock.time = 1;
-        task := new progress_task(1, "test", 100, true, 20, { -> (decimal) return clock.now(); });
+        task := new progress_task(1, "test", 100, true, 20, { -> (double) return clock.now(); });
         column := new spinner_progress_column("dots2");
         expect(cell_text(column, task)).should_be("⣾");
         clock.tick(1);
@@ -137,10 +137,10 @@ tests "terminal.progress" {
         expect(cell_text(column, task)).should_be("⡿");
     }
 
-    test "the download column in decimal and binary units" {
-        half := new progress_task(1, "test", 1000, true, 500, { -> (decimal) return 1.0; });
+    test "the download column in double and binary units" {
+        half := new progress_task(1, "test", 1000, true, 500, { -> (double) return 1.0; });
         expect(cell_text(progress_columns.download(), half)).should_be("0.5/1.0 kB");
-        binary := new progress_task(1, "test", 1024, true, 512, { -> (decimal) return 1.0; });
+        binary := new progress_task(1, "test", 1024, true, 512, { -> (double) return 1.0; });
         expect(cell_text(progress_columns.download(true), binary)).should_be("0.5/1.0 KiB");
     }
 
@@ -157,7 +157,7 @@ tests "terminal.progress" {
         colors_on();
         sink := new string_builder();
         terminal.width(10);
-        p := new progress().auto_refresh(false).clock({ -> (decimal) return 1.0; }).output({ s -> sink.append(s); });
+        p := new progress().auto_refresh(false).clock({ -> (double) return 1.0; }).output({ s -> sink.append(s); });
         p.columns(one_column(progress_columns.bar(-1)));
         p.add_task("foo");
         p.start();
@@ -170,7 +170,7 @@ tests "terminal.progress" {
         colors_on();
         sink := new string_builder();
         terminal.width(10);
-        p := new progress().auto_refresh(false).clock({ -> (decimal) return 1.0; }).output({ s -> sink.append(s); });
+        p := new progress().auto_refresh(false).clock({ -> (double) return 1.0; }).output({ s -> sink.append(s); });
         p.columns(one_column(progress_columns.bar(-1)));
         p.add_open_task("foo");
         p.start();
@@ -195,10 +195,10 @@ tests "terminal.progress" {
         sink := new string_builder();
         terminal.width(60);
         clock := new ticking_clock(true);
-        p := new progress().auto_refresh(false).clock({ -> (decimal) return clock.now(); }).output({ s -> sink.append(s); });
+        p := new progress().auto_refresh(false).clock({ -> (double) return clock.now(); }).output({ s -> sink.append(s); });
         p.start();
         task := p.add_task("test", 3);
-        for(i : _int64 = 0; i < 3; i++) { p.advance(task, 1); p.refresh(); }
+        for(i : long = 0; i < 3; i++) { p.advance(task, 1); p.refresh(); }
         p.stop();
         terminal.width(0);
         expect(sink.build()).should_be(expected.progress_progress_track());
@@ -209,7 +209,7 @@ tests "terminal.progress" {
         sink := new string_builder();
         terminal.width(80);
         clock := new ticking_clock(true);
-        p := new progress().auto_refresh(false).transient().clock({ -> (decimal) return clock.now(); }).output({ s -> sink.append(s); });
+        p := new progress().auto_refresh(false).transient().clock({ -> (double) return clock.now(); }).output({ s -> sink.append(s); });
         items := new list<progress_column>();
         items.add(progress_columns.plain("test"));
         items.add(progress_columns.description());
@@ -226,7 +226,7 @@ tests "terminal.progress" {
         task1 := p.add_task("foo", 10);
         task2 := p.add_task("bar", 7);
         p.start();
-        for(n : _int64 = 0; n < 4; n++) {
+        for(n : long = 0; n < 4; n++) {
             p.advance(task1, 3);
             p.advance(task2, 4);
         }
@@ -249,7 +249,7 @@ tests "terminal.progress" {
     }
 
     test "a new task knows nothing yet" {
-        task := new progress_task(1, "foo", 100, true, 0, { -> (decimal) return 1.0; });
+        task := new progress_task(1, "foo", 100, true, 0, { -> (double) return 1.0; });
         expect(task.elapsed() == null, "no elapsed time before the start");
         expect(!task.finished());
         expect(task.percentage()).should_be(0);
@@ -260,7 +260,7 @@ tests "terminal.progress" {
     test "a started task counts its elapsed time until it is stopped" {
         clock := new ticking_clock(false);
         clock.time = 1;
-        task := new progress_task(1, "foo", 100, true, 0, { -> (decimal) return clock.now(); });
+        task := new progress_task(1, "foo", 100, true, 0, { -> (double) return clock.now(); });
         task.start_time = clock.now();
         expect(task.started());
         expect(task.elapsed()!!).should_be(0);
@@ -273,7 +273,7 @@ tests "terminal.progress" {
     }
 
     test "a task with a total of zero is at 0 percent" {
-        task := new progress_task(1, "foo", 0, true, 0, { -> (decimal) return 1.0; });
+        task := new progress_task(1, "foo", 0, true, 0, { -> (double) return 1.0; });
         expect(task.percentage()).should_be(0);
     }
 
@@ -306,11 +306,11 @@ tests "terminal.progress" {
         terminal.width(80);
         clock := new ticking_clock(true);
         column := new keeping_column(3);
-        p := new progress().auto_refresh(false).clock({ -> (decimal) return clock.now(); }).output({ s -> sink.append(s); });
+        p := new progress().auto_refresh(false).clock({ -> (double) return clock.now(); }).output({ s -> sink.append(s); });
         p.columns(one_column(column as progress_column));
         p.start();
         task := p.add_task("start");
-        for(tick : _int64 = 0; tick < 6; tick++) {
+        for(tick : long = 0; tick < 6; tick++) {
             p.describe(task, "tick " + io_strings.int_to_string(tick));
             p.refresh();
         }
@@ -355,13 +355,13 @@ tests "terminal.progress" {
 
 /** a text column that keeps its value for `keep` seconds (rich's TextColumn with max_refresh set) */
 class keeping_column : progress_column {
-    keep : decimal;
+    keep : double;
 
-    keeping_column(keep: decimal) {
+    keeping_column(keep: double) {
         self->keep = keep;
     }
 
     override def render(task: progress_task) : renderable { return new text(task.description); }
     override def table_column() : table_column { return new table_column("").no_wrap(); }
-    override def max_refresh() : decimal { return keep; }
+    override def max_refresh() : double { return keep; }
 }

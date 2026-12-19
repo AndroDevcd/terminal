@@ -26,8 +26,8 @@ def red() : style { return style.of().color("red"); }
 
 /** one row of wrap: the text, the width, the expected lines joined with "|" */
 class wrap_row {
-    name : string; words : string; width : _int64; justify : string; overflow : string; wanted : string;
-    wrap_row(name: string, words: string, width: _int64, justify: string, overflow: string, wanted: string) {
+    name : string; words : string; width : long; justify : string; overflow : string; wanted : string;
+    wrap_row(name: string, words: string, width: long, justify: string, overflow: string, wanted: string) {
         self->name = name; self->words = words; self->width = width; self->justify = justify; self->overflow = overflow; self->wanted = wanted;
     }
 }
@@ -59,8 +59,8 @@ def wrap_rows() : list<wrap_row> {
 
 /** one row of expand_tabs: the text (with [bold] marking a span start as rich's markup does), the tab size, the plain and the spans */
 class tab_row {
-    name : string; words : text; size : _int64; plain : string; spans : string;
-    tab_row(name: string, words: text, size: _int64, plain: string, spans: string) {
+    name : string; words : text; size : long; plain : string; spans : string;
+    tab_row(name: string, words: text, size: long, plain: string, spans: string) {
         self->name = name; self->words = words; self->size = size; self->plain = plain; self->spans = spans;
     }
 }
@@ -190,21 +190,21 @@ tests "terminal.text" {
     }
 
     test "divide shares the spans out over the pieces" {
-        none := text.of("foo").divide(new list<_int64>());
+        none := text.of("foo").divide(new list<long>());
         expect(none.size()).should_be(1);
         expect(none.at(0).plain()).should_be("foo");
         t := new text().append("foo", bold());
-        offsets := new list<_int64>(); offsets.add(1); offsets.add(2);
+        offsets := new list<long>(); offsets.add(1); offsets.add(2);
         pieces := t.divide(offsets);
         expect(plain_lines(pieces)).should_be("f|o|o");
         expect(spans_text(pieces.at(0)) + " / " + spans_text(pieces.at(1)) + " / " + spans_text(pieces.at(2))).should_be("(0, 1, bold) / (0, 1, bold) / (0, 1, bold)");
         t2 := new text().append("foo", red()).append("bar", style.of().color("green")).append("baz", style.of().color("blue"));
-        at8 := new list<_int64>(); at8.add(8);
+        at8 := new list<long>(); at8.add(8);
         pieces = t2.divide(at8);
         expect(plain_lines(pieces)).should_be("foobarba|z");
         expect(spans_text(pieces.at(0))).should_be("(0, 3, red) (3, 6, green) (6, 8, blue)");
         expect(spans_text(pieces.at(1))).should_be("(0, 1, blue)");
-        at1 := new list<_int64>(); at1.add(1);
+        at1 := new list<long>(); at1.add(1);
         pieces = t2.divide(at1);
         expect(plain_lines(pieces)).should_be("f|oobarbaz");
         expect(spans_text(pieces.at(0))).should_be("(0, 1, red)");
@@ -297,15 +297,15 @@ tests "terminal.text" {
 
     test "truncate with an ellipsis" {
         failures := new list<string>();
-        counts := new _int64[] { 10, 5, 4, 3, 2, 1 };
+        counts := new long[] { 10, 5, 4, 3, 2, 1 };
         wanted := new string[] { "Hello", "Hello", "Hel…", "He…", "H…", "…" };
-        for(i : _int64 = 0; i < sizeof(counts); i++) {
+        for(i : long = 0; i < sizeof(counts); i++) {
             got := text.of("Hello").truncate(counts[i], "ellipsis", false).plain();
             if(got != wanted[i]) { note_failure(failures, "Hello at " + io_strings.int_to_string(counts[i]), wanted[i], got); }
         }
-        pads := new _int64[] { 5, 10, 3 };
+        pads := new long[] { 5, 10, 3 };
         padded := new string[] { "Hello", "Hello     ", "He…" };
-        for(i : _int64 = 0; i < sizeof(pads); i++) {
+        for(i : long = 0; i < sizeof(pads); i++) {
             got := text.of("Hello").truncate(pads[i], "ellipsis", true).plain();
             if(got != padded[i]) { note_failure(failures, "Hello padded at " + io_strings.int_to_string(pads[i]), padded[i], got); }
         }

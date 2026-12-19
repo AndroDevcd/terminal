@@ -60,7 +60,7 @@ class rule : renderable {
     /** what a printed rule ends with */
     def ends_with(what: string) : self { end = what; return self; }
 
-    private def rule_line(chars_len: _int64, width: _int64, characters: string) : text {
+    private def rule_line(chars_len: long, width: long, characters: string) : text {
         made := new text(code_points.repeat_text(characters, width / chars_len + 1), look);
         made.truncate(width);
         made.set_plain(cells.set_cell_size(made.plain(), width));
@@ -69,19 +69,19 @@ class rule : renderable {
     }
 
     override def render(options: render_options) : list<segment> {
-        width : _int64 = options.max_width;
+        width : long = options.max_width;
         characters : string = chars;
         if(options.ascii_only && !chars.is_ascii()) { characters = "-"; }
-        chars_len : _int64 = cells.cell_len(characters);
+        chars_len : long = cells.cell_len(characters);
         if(!title_text.is_real()) {
             return rule_line(chars_len, width, characters).render(options);
         }
         title_words := title_text.copy();
         title_words.set_plain(io_strings.replace_char(title_words.plain(), '\n', ' '));
         title_words.expand_tabs();
-        required_space : _int64 = 2;
+        required_space : long = 2;
         if(how == "center") { required_space = 4; }
-        truncate_width : _int64 = width - required_space;
+        truncate_width : long = width - required_space;
         if(truncate_width < 0) { truncate_width = 0; }
         if(truncate_width == 0) {
             return rule_line(chars_len, width, characters).render(options);
@@ -90,10 +90,10 @@ class rule : renderable {
         rule_text.end = end;
         if(how == "center") {
             title_words.truncate(truncate_width, "ellipsis", false);
-            side_width : _int64 = (width - title_words.cell_len()) / 2;
+            side_width : long = (width - title_words.cell_len()) / 2;
             left_side := new text(code_points.repeat_text(characters, side_width / chars_len + 1));
             left_side.truncate(side_width - 1);
-            right_length : _int64 = width - left_side.cell_len() - title_words.cell_len();
+            right_length : long = width - left_side.cell_len() - title_words.cell_len();
             right_side := new text(code_points.repeat_text(characters, side_width / chars_len + 1));
             right_side.truncate(right_length);
             rule_text.append(left_side.plain() + " ", look);
@@ -124,7 +124,7 @@ class rule : renderable {
     }
 
     /** the rule rendered at `width` cells */
-    def render(width: _int64) : string {
+    def render(width: long) : string {
         return terminal.render(self, width);
     }
 
