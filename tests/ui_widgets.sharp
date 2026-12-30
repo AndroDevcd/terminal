@@ -1,0 +1,356 @@
+mod terminal_tests_ui_widgets;
+
+import ( std.testing, std.io, std.io.coroutines, terminal, terminal_tests_support )
+
+/**
+ * terminal.widgets: the widgets that are more than a line - pages, tables, trees, the text area, the things that
+ * only show, and what lies over the screen (notes, dialogs, the command palette).
+ */
+
+class pages base app {
+    override def compose() {
+        tabs {
+            tab("One") { label("first page"); };
+            tab("Two") { label("second page"); };
+            tab("Three") { label("third page"); };
+        }.id("pages");
+    }
+}
+
+class folding base app {
+    override def compose() {
+        collapsible("More") { label("inside"); }.id("more");
+        switcher {
+            label("list view").id("list");
+            label("detail view").id("details");
+        }.id("views");
+    }
+}
+
+class tabled base app {
+    picked : long = -1;
+
+    override def compose() {
+        files := data_table().id("files");
+        files.columns("Name", "Kind");
+        files.add_column("Size").right();
+        files.add_row("build.sharp", "source", "12");
+        files.add_row("README.md", "text", "3");
+        files.add_row("logo.png", "image", "240");
+        files.when_selected { row -> picked = row; };
+    }
+}
+
+class long_table base app {
+    override def compose() {
+        rows := data_table().id("rows").height(6);
+        rows.columns("n");
+        for(i : long = 1; i <= 30; i++) { rows.add_row("row " + i); }
+    }
+}
+
+class wooded base app {
+    picked := "";
+
+    override def compose() {
+        tree_view("project") {
+            node("src") { node("main.sharp"); node("tools.sharp"); };
+            node("README.md");
+        }.id("files").when_selected { n -> picked = n.path(); };
+    }
+}
+
+class showing base app {
+    override def compose() {
+        loading_bar(200).id("bar").update(90);
+        digits("12:45").id("clock");
+        sparkline(list_of<double>(1, 8, 1, 8)).id("spark").width(4);
+        divider().id("line");
+        link("the site", "https://example.org").id("site");
+        log_view().id("log").height(4);
+    }
+}
+
+class writing base app {
+    override def compose() {
+        text_area("Write here").id("notes").tab_indents();
+    }
+}
+
+class asking base app {
+    said := "";
+    ran := "";
+
+    override def compose() {
+        button("delete") { confirm("Delete it?") { yes -> if(yes) { said = "yes"; } else { said = "no"; } }; }.id("delete");
+        button("rename") { ask("New name?") { typed -> said = typed; }; }.id("rename");
+        command("Export", "write the list to a file") { ran = "export"; };
+        command("Import", "read a list") { ran = "import"; };
+    }
+}
+
+class shaped base app {
+    loaded := state("nothing yet");
+
+    override def css() : string {
+        return `#fruit { width: 30; }`;
+    }
+
+    override def compose() {
+        input("Fruit").id("fruit").suggest("apple", "apricot", "banana");
+        masked_input("9999-99-AA").id("date");
+        label { loaded.value }.id("loaded").tooltip("what the background work found");
+    }
+
+    /** slow work off the app's thread: the standard library's coroutines, and on_main for the way back */
+    def load() : job {
+        return launch { ->
+            found := "three files";
+            on_main { loaded.value = found; };
+        };
+    }
+}
+
+tests "terminal.widgets" {
+    test "markdown becomes headings, lists, a table and a code box" {
+        colors_off();
+        source := "## Title\n\nSome **bold** and `code`\nin one paragraph.\n\n- one\n- two\n  1. inner\n\n> quoted\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nx := 1;\n```";
+        shown := new list<string>();
+        foreach(line in rendered(markdown_text.read(source), 24).split("\n")) { shown.add(line.trim_end()); }
+        expect(io_strings.join(shown, "\n")).should_be(
+            "Title\n"
+            + "\n"
+            + "Some bold and code in\n"
+            + "one paragraph.\n"
+            + "\n"
+            + " • one\n"
+            + " • two\n"
+            + "   1. inner\n"
+            + "\n"
+            + "  quoted\n"
+            + "\n"
+            + "╭───┬───╮\n"
+            + "│ a │ b │\n"
+            + "├───┼───┤\n"
+            + "│ 1 │ 2 │\n"
+            + "╰───┴───╯\n"
+            + "\n"
+            + "╭──────────────────────╮\n"
+            + "│ x := 1;              │\n"
+            + "╰──────────────────────╯\n");
+        expect(markdown_text.line_of("a *b* ~~c~~ [d](e) 2 * 3").plain()).should_be("a b c d 2 * 3");
+    }
+
+    test "an input offers the rest of a word; a masked input takes only what fits its shape" {
+        p := pilot.run(new shaped(), 40, 10);
+        fruit := p.one<input>("fruit");
+        p.type("ap");
+        expect(fruit.suggestion()).should_be("ple");
+        expect_true(p.shows("apple"));
+        p.type("r").press("right");
+        expect(fruit.value()).should_be("apricot");
+        date := p.one<masked_input>("date");
+        expect_true(p.shows("____-__-__"));
+        p.press("tab").type("20x26-1");
+        expect(date.value()).should_be("2026-1");
+        expect_false(date.is_complete());
+        p.type("2ab7").press("backspace");
+        expect(date.value()).should_be("2026-12-a");
+        expect(date.raw()).should_be("202612a");
+        p.stop();
+    }
+
+    test "background work comes back through on_main; a tooltip shows after the pointer rests" {
+        clock := test_time();
+        tested := new shaped();
+        p := pilot.run(tested, 40, 10);
+        tested.load().join();
+        expect(p.text_of("loaded")).should_be("nothing yet");
+        p.pause();
+        expect(p.text_of("loaded")).should_be("three files");
+        p.hover("loaded");
+        expect_false(p.shows("what the background work found"));
+        clock.advance_seconds(1);
+        p.pause();
+        expect_true(p.shows("what the background work found"));
+        p.press("escape");
+        expect_false(p.shows("what the background work found"));
+        p.stop();
+    }
+
+    test "tabs show one page; the arrows and a click on a title change it" {
+        p := pilot.run(new pages(), 40, 8);
+        pages := p.one<tabs>("pages");
+        expect_true(p.shows("first page"));
+        expect_false(p.shows("second page"));
+        p.press("right");
+        expect(pages.active_title()).should_be("Two");
+        expect_true(p.shows("second page"));
+        expect_false(p.shows("first page"));
+        p.click("tab_bar", 16, 0);
+        expect(pages.active()).should_be(2);
+        pages.show_tab("One");
+        p.pause();
+        expect_true(p.shows("first page"));
+        p.stop();
+    }
+
+    test "a collapsible opens and closes; a switcher shows one of its children" {
+        p := pilot.run(new folding(), 40, 8);
+        expect_false(p.shows("inside"));
+        p.press("enter");
+        expect_true(p.shows("inside"));
+        expect_true(p.shows("▼ More"));
+        p.click("collapsible_title");
+        expect_false(p.shows("inside"));
+        expect_true(p.shows("list view"));
+        expect_false(p.shows("detail view"));
+        p.one<switcher>("views").show_only("details");
+        p.pause();
+        expect_true(p.shows("detail view"));
+        expect_false(p.shows("list view"));
+        p.stop();
+    }
+
+    test "a data table: the cursor, a pick, sorting by a click on a heading (numbers as numbers)" {
+        tested := new tabled();
+        p := pilot.run(tested, 40, 8);
+        files := p.one<data_table>("files");
+        expect(p.line(0).trim_end()).should_be(" Name         Kind    Size");
+        expect(p.line(1).trim_end()).should_be(" build.sharp  source    12");
+        p.press("down", "enter");
+        expect(tested.picked).should_be(1);
+        p.click("files", 22, 0);
+        expect(files.cell(0, 0)).should_be("README.md");
+        expect(files.cell(2, 2)).should_be("240");
+        expect_true(p.line(0).contains("Size ▲"));
+        p.click("files", 22, 0);
+        expect(files.cell(0, 2)).should_be("240");
+        p.click("files", 3, 2);
+        expect(files.cursor_row()).should_be(1);
+        files.update_cell(1, 1, "words").remove_row(0);
+        expect(files.row_count()).should_be(2);
+        expect(files.cell(0, 1)).should_be("words");
+        p.stop();
+    }
+
+    test "a long table scrolls under its headings, which stay" {
+        p := pilot.run(new long_table(), 20, 8);
+        p.press("end");
+        expect(p.line(0).trim()).should_be("n");
+        expect_true(p.shows("row 30"));
+        expect_false(p.shows("row 1 "));
+        p.press("home");
+        expect(p.line(1).trim()).should_be("row 1");
+        p.stop();
+    }
+
+    test "a tree: entries open and close, the arrows move through them, Enter picks" {
+        tested := new wooded();
+        p := pilot.run(tested, 40, 8);
+        expect_true(p.shows("▼ project"));
+        expect_true(p.shows("▶ src"));
+        expect_false(p.shows("main.sharp"));
+        p.press("down", "right");
+        expect_true(p.shows("main.sharp"));
+        p.press("right", "enter");
+        expect(tested.picked).should_be("project/src/main.sharp");
+        p.press("left", "left");
+        expect_false(p.shows("main.sharp"));
+        p.click("files", 4, 2);
+        expect(tested.picked).should_be("project/README.md");
+        p.stop();
+    }
+
+    test "the widgets that show: a bar, tall digits, a sparkline, a line, a link, a log" {
+        p := pilot.run(new showing(), 40, 14);
+        expect(p.text_of("bar")).should_be(times("━", 35) + "  45%");
+        expect(p.text_of("clock")).should_be("╶╮ ╶─╮ ╷ ╷╭─╴\n│ ┌─┘:╰─┤╰─╮\n╶┴╴└─╴   ╵╶─╯");
+        expect(p.text_of("spark")).should_be("▁█▁█");
+        expect(p.text_of("line")).should_be(times("─", 40));
+        opened := "";
+        p.one<link>("site").when_opened { address -> opened = address; };
+        p.click("site");
+        expect(opened).should_be("https://example.org");
+        log := p.one<log_view>("log").max_lines(6);
+        for(i : long = 1; i <= 9; i++) { log.write("line " + i); }
+        p.pause();
+        expect(log.line_count()).should_be(6);
+        expect(p.text_of("log")).should_be("line 6\nline 7\nline 8\nline 9");
+        p.stop();
+    }
+
+    test "a text area: lines, indentation, joining, selecting, the clipboard, undo" {
+        p := pilot.run(new writing(), 40, 8);
+        notes := p.one<text_area>("notes");
+        expect_true(p.shows("Write here"));
+        p.type("def main() {").press("enter", "tab").type("go();").press("enter").type("}");
+        expect(notes.value()).should_be("def main() {\n    go();\n    }");
+        p.press("home", "backspace");
+        expect(notes.value()).should_be("def main() {\n    go();    }");
+        p.press("ctrl+z");
+        expect(notes.value()).should_be("def main() {\n    go();\n    }");
+        p.press("ctrl+y");
+        expect(notes.line_count()).should_be(2);
+        p.press("ctrl+z");
+        p.press("ctrl+home", "shift+end", "ctrl+c");
+        expect(notes.selected_text()).should_be("def main() {");
+        p.press("ctrl+end", "enter", "ctrl+v");
+        expect(notes.value().split("\n")[3].trim()).should_be("def main() {");
+        p.press("ctrl+a", "delete");
+        expect(notes.value()).should_be("");
+        p.paste("one\ntwo");
+        expect(notes.cursor_row()).should_be(1);
+        p.click("notes", 3, 1);
+        expect("" + notes.cursor_row() + ":" + notes.cursor_column()).should_be("0:1");
+        p.stop();
+    }
+
+    test "a note shows over the screen and goes after its time" {
+        clock := test_time();
+        tested := new asking();
+        p := pilot.run(tested, 50, 12);
+        tested.notify("Saved the file", "success", 3);
+        p.pause();
+        expect_true(p.shows("Saved the file"));
+        clock.advance_seconds(4);
+        p.pause();
+        expect_false(p.shows("Saved the file"));
+        p.stop();
+    }
+
+    test "the dialogs: a question takes the keys until it is answered, and hands the answer on" {
+        tested := new asking();
+        p := pilot.run(tested, 50, 14);
+        p.click("delete");
+        expect_true(p.shows("Delete it?"));
+        expect(p.focused()).should_be("no");
+        p.press("tab", "enter");
+        expect(tested.said).should_be("yes");
+        expect_false(p.shows("Delete it?"));
+        p.click("delete").press("escape");
+        expect_false(p.shows("Delete it?"));
+        p.click("rename").type("report").press("enter");
+        expect(tested.said).should_be("report");
+        p.stop();
+    }
+
+    test "the command palette lists the app's commands, narrows as letters are typed, and runs one" {
+        tested := new asking();
+        p := pilot.run(tested, 70, 20);
+        p.press("ctrl+p");
+        expect_true(p.shows("Export"));
+        expect_true(p.shows("Theme: nord"));
+        p.type("impt");
+        expect_true(p.shows("Import"));
+        expect_false(p.shows("Export"));
+        p.press("enter");
+        expect(tested.ran).should_be("import");
+        expect_false(p.shows("Search for commands"));
+        failures := new list<string>();
+        if(!palette.matches("Theme: nord", "thnd")) { failures.add("letters in order should match"); }
+        if(palette.matches("Quit", "tq")) { failures.add("letters out of order should not match"); }
+        expect(failing(failures)).should_be("");
+        p.stop();
+    }
+}

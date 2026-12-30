@@ -1,0 +1,118 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * Something that happened: a key, the mouse, pasted text. An event goes to the widget it concerns first (the focused
+ * one for a key, the one under the pointer for the mouse) and then up through the widgets around it to the screen and
+ * the app, until one of them calls stop().
+ */
+class event {
+    /** true once a widget has dealt with it: it goes no further up */
+    handled : bool = false;
+
+    /** this event is dealt with: the widgets further up do not see it */
+    def stop() {
+        handled = true;
+    }
+}
+
+/**
+ * A key was pressed.
+ *
+ *     override def on_key(e: key_event) {
+ *         if(e.key == "enter") { submit(); e.stop(); }
+ *         else if(e.is_printable()) { typed(e.character); e.stop(); }
+ *     }
+ *
+ * `key` is the key's name with what was held in front of it, all lower case and joined by "+": "a", "A", "5",
+ * "space", "enter", "tab", "shift+tab", "escape", "backspace", "delete", "insert", "up", "down", "left", "right",
+ * "home", "end", "pageup", "pagedown", "f1" .. "f12", "ctrl+c", "alt+x", "shift+up", "ctrl+left", "ctrl+shift+end".
+ * `character` is what the key types ("a", "A", " ", "é") or "" for a key that types nothing.
+ */
+class key_event base event {
+    key : string = "";
+    character : string = "";
+
+    key_event(key: string, character: string) {
+        self->key = key;
+        self->character = character;
+    }
+
+    /** true when the key types something */
+    def is_printable() : bool {
+        return character.size() > 0;
+    }
+
+    override def to_string() : string? {
+        return "key " + key;
+    }
+}
+
+/**
+ * The mouse did something. `kind` is "down", "up", "move", "scroll_up", "scroll_down", "scroll_left", "scroll_right"
+ * or "click" (a press and a release on the same widget). `x` and `y` are counted from the top left of the widget the
+ * event is handed to (0, 0 is its first cell, border included); `screen_x` and `screen_y` from the top left of the
+ * screen. `button` is 1 for the left button, 2 for the middle one, 3 for the right one, 0 for none.
+ */
+class mouse_event base event {
+    kind : string = "move";
+    x : long = 0;
+    y : long = 0;
+    screen_x : long = 0;
+    screen_y : long = 0;
+    button : long = 0;
+    shift : bool = false;
+    alt : bool = false;
+    ctrl : bool = false;
+    /** for a click: 1, 2 for a double click, 3 for a triple one */
+    clicks : long = 1;
+
+    mouse_event(kind: string, screen_x: long, screen_y: long, button: long) {
+        self->kind = kind;
+        self->screen_x = screen_x;
+        self->screen_y = screen_y;
+        self->button = button;
+        x = screen_x;
+        y = screen_y;
+    }
+
+    /** the same happening seen from a widget whose top left corner is at (left, top) of the screen */
+    def seen_from(left: long, top: long) : mouse_event {
+        made := new mouse_event(kind, screen_x, screen_y, button);
+        made.x = screen_x - left;
+        made.y = screen_y - top;
+        made.shift = shift;
+        made.alt = alt;
+        made.ctrl = ctrl;
+        made.clicks = clicks;
+        return made;
+    }
+
+    /** true for the four scroll kinds */
+    def is_scroll() : bool {
+        return io_strings.starts_with(kind, "scroll_");
+    }
+
+    override def to_string() : string? {
+        return "mouse " + kind + " " + screen_x + "," + screen_y;
+    }
+}
+
+/** Text was pasted into the terminal (all of it at once, line ends included). */
+class paste_event base event {
+    text : string = "";
+
+    paste_event(text: string) {
+        self->text = text;
+    }
+}
+
+/** The terminal window got or lost the keyboard (`gained`). */
+class focus_event base event {
+    gained : bool = false;
+
+    focus_event(gained: bool) {
+        self->gained = gained;
+    }
+}

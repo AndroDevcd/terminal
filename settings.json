@@ -1,10 +1,11 @@
 {
   "kind": "package",
   "package": "github.com/androdevcd/terminal",
-  "version": "0.2.0",
-  "sharp": "0.8.0",
+  "version": "0.3.0",
+  "sharp": "0.8.6",
   "name": "terminal",
-  "description": "Tables, progress bars, spinners, trees, panels, rules and styled text for the terminal; widths measured in cells, colours off when the output is not a terminal",
-  "tags": ["terminal", "console", "table", "progress", "spinner", "tree", "ansi", "colors", "cli"],
-  "license": "Apache-2.0"
+  "description": "Terminal apps (widgets, layouts, style sheets, keys and mouse, in the manner of Textual) and the renderers under them: tables, progress bars, spinners, trees, panels and styled text",
+  "tags": ["terminal", "tui", "console", "widgets", "textual", "table", "progress", "tree", "ansi", "colors"],
+  "license": "Apache-2.0",
+  "ignore_folders": ["examples"]
 }

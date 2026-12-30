@@ -1,0 +1,553 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * How wide or how tall: a number of cells, a share of what the widget is in, a share of what is left over, or
+ * "as much as the content needs".
+ *
+ *     extent.parse("20")      20 cells                    extent.parse("auto")    what the content needs
+ *     extent.parse("50%")     half of the parent          extent.parse("1fr")     one share of what is left
+ *     extent.parse("50vw")    half the screen's width     extent.parse("50vh")    half the screen's height
+ *     extent.parse("50w")     half the parent's width     extent.parse("50h")     half the parent's height
+ */
+class extent {
+    static const auto_size : long = 0;
+    static const cell_count : long = 1;
+    static const percent : long = 2;
+    static const fraction : long = 3;
+    static const view_width : long = 4;
+    static const view_height : long = 5;
+    static const parent_width : long = 6;
+    static const parent_height : long = 7;
+
+    kind : long = auto_size;
+    amount : double = 0;
+
+    extent(kind: long, amount: double) {
+        self->kind = kind;
+        self->amount = amount;
+    }
+
+    static def auto() : extent { return new extent(auto_size, 0); }
+    static def of(count: long) : extent { return new extent(cell_count, count); }
+    static def fr(shares: double) : extent { return new extent(fraction, shares); }
+
+    /** the extent `text` says, or null when it says none */
+    static def parse(text: string) : extent? {
+        t := text.trim().to_lower();
+        if(t.size() == 0) { return null; }
+        if(t == "auto") { return auto(); }
+        unit : long = cell_count;
+        number := t;
+        if(io_strings.ends_with(t, "%")) { unit = percent; number = t.drop_last(1); }
+        else if(io_strings.ends_with(t, "fr")) { unit = fraction; number = t.drop_last(2); }
+        else if(io_strings.ends_with(t, "vw")) { unit = view_width; number = t.drop_last(2); }
+        else if(io_strings.ends_with(t, "vh")) { unit = view_height; number = t.drop_last(2); }
+        else if(io_strings.ends_with(t, "w")) { unit = parent_width; number = t.drop_last(1); }
+        else if(io_strings.ends_with(t, "h")) { unit = parent_height; number = t.drop_last(1); }
+        value := number.to_double_or_null();
+        if(value == null) { return null; }
+        return new extent(unit, value!!);
+    }
+
+    def is_auto() : bool { return kind == auto_size; }
+    def is_fraction() : bool { return kind == fraction; }
+
+    /**
+     * The cells this extent comes to (not for auto and fr, which give 0): `along` is the room of the parent in the
+     * direction asked about, `parent_w` and `parent_h` the parent's room, `view_w` and `view_h` the screen's size.
+     */
+    def cells_of(along: long, parent_w: long, parent_h: long, view_w: long, view_h: long) : long {
+        value : double = 0;
+        if(kind == cell_count) { value = amount; }
+        else if(kind == percent) { value = along * amount / 100.0; }
+        else if(kind == view_width) { value = view_w * amount / 100.0; }
+        else if(kind == view_height) { value = view_h * amount / 100.0; }
+        else if(kind == parent_width) { value = parent_w * amount / 100.0; }
+        else if(kind == parent_height) { value = parent_h * amount / 100.0; }
+        whole : long = value;
+        if(whole < 0) { whole = 0; }
+        return whole;
+    }
+}
+
+/** What a style is worked out against: the theme, the sheet's variables, and the colour behind the widget. */
+class style_context {
+    colors : theme;
+    variables : stylesheet?;
+    /** the background the widget sits on (its parent's) */
+    behind : color;
+    /** the text colour the widget would have without one of its own (its parent's) */
+    inherited_text : color;
+
+    style_context(colors: theme, variables: stylesheet?, behind: color, inherited_text: color) {
+        self->colors = colors;
+        self->variables = variables;
+        self->behind = behind;
+        self->inherited_text = inherited_text;
+    }
+}
+
+/**
+ * Everything about how one widget looks and is laid out, worked out from the style sheets and from what was set on
+ * the widget itself. A widget's `look` is one of these; widgets read it when they are laid out and painted. The
+ * properties, by the names a style sheet (and widget.style("...")) uses:
+ *
+ *     width, height, min-width, max-width, min-height, max-height        an extent: 20, 50%, 1fr, auto, 50vw ...
+ *     margin, padding                                                    1, 2 or 4 numbers: all | vertical horizontal | top right bottom left
+ *     margin-top ... padding-left                                        one side
+ *     border, border-top, border-right, border-bottom, border-left      kind and colour: round $primary
+ *                                                                        kinds: none, round, solid, heavy, double, dashed, ascii, blank,
+ *                                                                        tall, wide, thick, inner, outer, panel, hkey, vkey
+ *     border-title-align, border-subtitle-align                          left, center, right
+ *     border-title-color, border-title-style, border-subtitle-color, border-subtitle-style
+ *     color, background                                                  a colour: red, #ff8800, rgb(1,2,3), $primary; `auto` for readable
+ *                                                                        text; a percentage after it lets the colour behind show through
+ *     text-style                                                         bold, dim, italic, underline, strike, reverse, none
+ *     text-align                                                         left, center, right, justify
+ *     content-align                                                      where the content sits in the widget: center middle
+ *     align                                                              where the children sit in a container: center middle
+ *     layout                                                             vertical, horizontal, grid
+ *     grid-size                                                          columns, or columns rows
+ *     grid-columns, grid-rows                                            extents for the columns and rows: 1fr 2fr 20
+ *     grid-gutter                                                        the gap between cells: 1, or vertical horizontal
+ *     column-span, row-span                                              the cells of the grid a child takes
+ *     dock                                                               top, bottom, left, right: fixed to that edge of the parent
+ *     display                                                            block, none (takes no room)
+ *     visibility                                                         visible, hidden (takes its room, shows nothing)
+ *     overflow, overflow-x, overflow-y                                   auto (a scrollbar when needed), scroll, hidden
+ *     scrollbar-size-vertical, scrollbar-size-horizontal                 0 hides the scrollbar
+ *     scrollbar-color, scrollbar-background
+ *     offset                                                             moved from its place: x y
+ *     layer                                                              a name: widgets of a later layer are painted on top
+ *     opacity, text-opacity                                              0% .. 100%
+ *     tint                                                               a colour laid over everything the widget shows: red 20%
+ *     link-color, link-style
+ */
+class styling {
+    width : extent = extent.auto();
+    height : extent = extent.auto();
+    min_width : extent? = null;
+    max_width : extent? = null;
+    min_height : extent? = null;
+    max_height : extent? = null;
+
+    margin_top : long = 0; margin_right : long = 0; margin_bottom : long = 0; margin_left : long = 0;
+    padding_top : long = 0; padding_right : long = 0; padding_bottom : long = 0; padding_left : long = 0;
+
+    /** the kinds of the four borders ("" for none): top, right, bottom, left */
+    border_top : string = ""; border_right : string = ""; border_bottom : string = ""; border_left : string = "";
+    border_top_color : color? = null; border_right_color : color? = null; border_bottom_color : color? = null; border_left_color : color? = null;
+    border_title_align : string = "left";
+    border_subtitle_align : string = "right";
+    border_title_look : style? = null;
+    border_subtitle_look : style? = null;
+
+    /** the text colour and the background, worked out (never null after finish) */
+    color : color = terminal#color.default_color();
+    background : color = terminal#color.default_color();
+    /** true when the widget has a background of its own (false: the parent's shows) */
+    has_background : bool = false;
+    /** bold, italic and the like */
+    text_style : style = style.none();
+
+    text_align : string = "left";
+    content_align_x : string = "left";
+    content_align_y : string = "top";
+    align_x : string = "left";
+    align_y : string = "top";
+
+    layout : string = "vertical";
+    grid_columns : long = 1;
+    grid_rows : long = 0;
+    grid_column_sizes := new list<extent>();
+    grid_row_sizes := new list<extent>();
+    grid_gutter_y : long = 0;
+    grid_gutter_x : long = 0;
+    column_span : long = 1;
+    row_span : long = 1;
+
+    dock : string = "";
+    display : bool = true;
+    visible : bool = true;
+    overflow_x : string = "hidden";
+    overflow_y : string = "hidden";
+    scrollbar_size_y : long = 1;
+    scrollbar_size_x : long = 1;
+    scrollbar_color : color? = null;
+    scrollbar_background : color? = null;
+    offset_x : extent? = null;
+    offset_y : extent? = null;
+    layer : string = "";
+    opacity : double = 1;
+    text_opacity : double = 1;
+    tint : color? = null;
+    tint_amount : double = 0;
+    link_color : color? = null;
+    link_style : style? = null;
+
+    // colours as they were written, worked out by finish()
+    private color_text : string = "";
+    private background_text : string = "";
+    private border_color_texts := new string[] { "", "", "", "" };
+    private scrollbar_color_text : string = "";
+    private scrollbar_background_text : string = "";
+    private tint_text : string = "";
+    private link_color_text : string = "";
+    private title_color_text : string = "";
+    private subtitle_color_text : string = "";
+    private title_style_text : string = "";
+    private subtitle_style_text : string = "";
+
+    /** the text look: colour, background and text style together */
+    def text_look() : style {
+        if(cached_look == null) {
+            made := style.of_color(color).combine(text_style);
+            made = made.on(background);
+            cached_look = made;
+        }
+        return cached_look!!;
+    }
+    private cached_look : style? = null;
+
+    /** the width the borders and padding take */
+    def chrome_width() : long {
+        total : long = padding_left + padding_right;
+        if(border_left.size() > 0) { total++; }
+        if(border_right.size() > 0) { total++; }
+        return total;
+    }
+
+    /** the height the borders and padding take */
+    def chrome_height() : long {
+        total : long = padding_top + padding_bottom;
+        if(border_top.size() > 0) { total++; }
+        if(border_bottom.size() > 0) { total++; }
+        return total;
+    }
+
+    def has_border() : bool {
+        return border_top.size() > 0 || border_right.size() > 0 || border_bottom.size() > 0 || border_left.size() > 0;
+    }
+
+    private static def words_of(value: string) : list<string> {
+        made := new list<string>();
+        // spaces separate, but not inside the parentheses of rgb(1, 2, 3)
+        depth : long = 0;
+        start : long = -1;
+        n : long = value.size();
+        for(i : long = 0; i <= n; i++) {
+            c : long = ' ';
+            if(i < n) { c = value.at(i); }
+            if(c == '(') { depth++; }
+            if(c == ')') { depth--; }
+            blank : bool = (c == ' ' || c == '\t' || c == '\n' || c == '\r') && depth <= 0;
+            if(blank || i == n) {
+                if(start >= 0) { made.add(value.substring(start, i)); start = -1; }
+            } else if(start < 0) { start = i; }
+        }
+        return made;
+    }
+
+    private static def number(word: string) : long {
+        return word.to_double_or(0);
+    }
+
+    private static def border_kind(word: string) : string {
+        w := word.to_lower();
+        if(w == "none" || w == "hidden") { return ""; }
+        if(w == "square") { return "solid"; }
+        if(w == "rounded") { return "round"; }
+        return w;
+    }
+
+    private def set_border(side: long, value: string) {
+        words := words_of(value);
+        kind := "";
+        shade := "";
+        if(words.size() > 0) { kind = border_kind(words.at(0)); }
+        if(words.size() > 1) { shade = io_strings.join(words.sub_list(1, words.size()), " "); }
+        if(side == 0 || side < 0) { border_top = kind; border_color_texts[0] = shade; }
+        if(side == 1 || side < 0) { border_right = kind; border_color_texts[1] = shade; }
+        if(side == 2 || side < 0) { border_bottom = kind; border_color_texts[2] = shade; }
+        if(side == 3 || side < 0) { border_left = kind; border_color_texts[3] = shade; }
+    }
+
+    private static def extents_of(value: string) : list<extent> {
+        made := new list<extent>();
+        foreach(word in words_of(value)) {
+            one := extent.parse(word);
+            if(one != null) { made.add(one!!); }
+        }
+        return made;
+    }
+
+    private static def share_of(value: string) : double {
+        t := value.trim();
+        if(io_strings.ends_with(t, "%")) { return t.drop_last(1).to_double_or(100) / 100.0; }
+        return t.to_double_or(1);
+    }
+
+    /**
+     * One declaration: the property `name` is `value`. A property this class does not know, or a value it cannot
+     * read, is ignored, the way a browser ignores them. Returns false for an unknown property.
+     */
+    def apply(name: string, value: string) : bool {
+        cached_look = null;
+        v := value.trim();
+        words := words_of(v);
+        first := "";
+        if(words.size() > 0) { first = words.at(0).to_lower(); }
+
+        if(name == "width") { e := extent.parse(v); if(e != null) { width = e!!; } return true; }
+        if(name == "height") { e := extent.parse(v); if(e != null) { height = e!!; } return true; }
+        if(name == "min-width") { min_width = extent.parse(v); return true; }
+        if(name == "max-width") { max_width = extent.parse(v); return true; }
+        if(name == "min-height") { min_height = extent.parse(v); return true; }
+        if(name == "max-height") { max_height = extent.parse(v); return true; }
+
+        if(name == "margin" || name == "padding") {
+            top : long = 0; right : long = 0; bottom : long = 0; left : long = 0;
+            if(words.size() == 1) { top = number(words.at(0)); right = top; bottom = top; left = top; }
+            else if(words.size() == 2) { top = number(words.at(0)); bottom = top; right = number(words.at(1)); left = right; }
+            else if(words.size() >= 4) { top = number(words.at(0)); right = number(words.at(1)); bottom = number(words.at(2)); left = number(words.at(3)); }
+            else { return true; }
+            if(name == "margin") { margin_top = top; margin_right = right; margin_bottom = bottom; margin_left = left; }
+            else { padding_top = top; padding_right = right; padding_bottom = bottom; padding_left = left; }
+            return true;
+        }
+        if(name == "margin-top") { margin_top = number(first); return true; }
+        if(name == "margin-right") { margin_right = number(first); return true; }
+        if(name == "margin-bottom") { margin_bottom = number(first); return true; }
+        if(name == "margin-left") { margin_left = number(first); return true; }
+        if(name == "padding-top") { padding_top = number(first); return true; }
+        if(name == "padding-right") { padding_right = number(first); return true; }
+        if(name == "padding-bottom") { padding_bottom = number(first); return true; }
+        if(name == "padding-left") { padding_left = number(first); return true; }
+
+        if(name == "border") { set_border(-1, v); return true; }
+        if(name == "border-top") { set_border(0, v); return true; }
+        if(name == "border-right") { set_border(1, v); return true; }
+        if(name == "border-bottom") { set_border(2, v); return true; }
+        if(name == "border-left") { set_border(3, v); return true; }
+        if(name == "border-title-align") { border_title_align = first; return true; }
+        if(name == "border-subtitle-align") { border_subtitle_align = first; return true; }
+        if(name == "border-title-color") { title_color_text = v; return true; }
+        if(name == "border-subtitle-color") { subtitle_color_text = v; return true; }
+        if(name == "border-title-style") { title_style_text = v; return true; }
+        if(name == "border-subtitle-style") { subtitle_style_text = v; return true; }
+
+        if(name == "color") { color_text = v; return true; }
+        if(name == "background") { background_text = v; return true; }
+        if(name == "text-style") {
+            if(first == "none") { text_style = style.none(); return true; }
+            try { text_style = style.parse(v); } catch(e: exception) { }
+            return true;
+        }
+        if(name == "text-align") { text_align = first; if(first == "start") { text_align = "left"; } if(first == "end") { text_align = "right"; } return true; }
+        if(name == "content-align" || name == "align") {
+            x := "left"; y := "top";
+            if(words.size() > 0) { x = first; }
+            if(words.size() > 1) { y = words.at(1).to_lower(); }
+            if(name == "align") { align_x = x; align_y = y; } else { content_align_x = x; content_align_y = y; }
+            return true;
+        }
+        if(name == "content-align-horizontal") { content_align_x = first; return true; }
+        if(name == "content-align-vertical") { content_align_y = first; return true; }
+        if(name == "align-horizontal") { align_x = first; return true; }
+        if(name == "align-vertical") { align_y = first; return true; }
+
+        if(name == "layout") { layout = first; return true; }
+        if(name == "grid-size") {
+            if(words.size() > 0) { grid_columns = number(words.at(0)); if(grid_columns < 1) { grid_columns = 1; } }
+            if(words.size() > 1) { grid_rows = number(words.at(1)); }
+            return true;
+        }
+        if(name == "grid-columns") { grid_column_sizes = extents_of(v); return true; }
+        if(name == "grid-rows") { grid_row_sizes = extents_of(v); return true; }
+        if(name == "grid-gutter") {
+            if(words.size() > 0) { grid_gutter_y = number(words.at(0)); grid_gutter_x = grid_gutter_y; }
+            if(words.size() > 1) { grid_gutter_x = number(words.at(1)); }
+            return true;
+        }
+        if(name == "column-span") { column_span = number(first); if(column_span < 1) { column_span = 1; } return true; }
+        if(name == "row-span") { row_span = number(first); if(row_span < 1) { row_span = 1; } return true; }
+
+        if(name == "dock") { dock = first; if(first == "none") { dock = ""; } return true; }
+        if(name == "display") { display = first != "none"; return true; }
+        if(name == "visibility") { visible = first != "hidden"; return true; }
+        if(name == "overflow") {
+            if(words.size() > 0) { overflow_x = first; overflow_y = first; }
+            if(words.size() > 1) { overflow_y = words.at(1).to_lower(); }
+            return true;
+        }
+        if(name == "overflow-x") { overflow_x = first; return true; }
+        if(name == "overflow-y") { overflow_y = first; return true; }
+        if(name == "scrollbar-size-vertical") { scrollbar_size_y = number(first); return true; }
+        if(name == "scrollbar-size-horizontal") { scrollbar_size_x = number(first); return true; }
+        if(name == "scrollbar-size") {
+            if(words.size() > 0) { scrollbar_size_x = number(words.at(0)); scrollbar_size_y = scrollbar_size_x; }
+            if(words.size() > 1) { scrollbar_size_y = number(words.at(1)); }
+            return true;
+        }
+        if(name == "scrollbar-color") { scrollbar_color_text = v; return true; }
+        if(name == "scrollbar-background") { scrollbar_background_text = v; return true; }
+        if(name == "offset") {
+            if(words.size() > 0) { offset_x = extent.parse(words.at(0)); }
+            if(words.size() > 1) { offset_y = extent.parse(words.at(1)); }
+            return true;
+        }
+        if(name == "offset-x") { offset_x = extent.parse(v); return true; }
+        if(name == "offset-y") { offset_y = extent.parse(v); return true; }
+        if(name == "layer") { layer = first; return true; }
+        if(name == "opacity") { opacity = share_of(v); return true; }
+        if(name == "text-opacity") { text_opacity = share_of(v); return true; }
+        if(name == "tint") { tint_text = v; return true; }
+        if(name == "link-color") { link_color_text = v; return true; }
+        if(name == "link-style") { try { link_style = style.parse(v); } catch(e: exception) { } return true; }
+        return false;
+    }
+
+    private static def hex_color(text: string) : color? {
+        hex := text.substring(1);
+        if(hex.size() == 3 || hex.size() == 4) {
+            wide := "";
+            for(i : long = 0; i < hex.size(); i++) { wide = wide + hex.substring(i, i + 1) + hex.substring(i, i + 1); }
+            hex = wide;
+        }
+        if(hex.size() != 6 && hex.size() != 8) { return null; }
+        values := new long[4];
+        values[3] = 255;
+        for(i : long = 0; i < hex.size() / 2; i++) {
+            high : long = character.digit_value(hex.at(i * 2), 16);
+            low : long = character.digit_value(hex.at(i * 2 + 1), 16);
+            if(high < 0 || low < 0) { return null; }
+            values[i] = high * 16 + low;
+        }
+        return terminal#color.rgb(values[0], values[1], values[2]);
+    }
+
+    private static def hex_alpha(text: string) : double {
+        hex := text.substring(1);
+        if(hex.size() == 4) {
+            a : long = character.digit_value(hex.at(3), 16);
+            if(a < 0) { return 1; }
+            return a * 17 / 255.0;
+        }
+        if(hex.size() == 8) {
+            high : long = character.digit_value(hex.at(6), 16);
+            low : long = character.digit_value(hex.at(7), 16);
+            if(high < 0 || low < 0) { return 1; }
+            return (high * 16 + low) / 255.0;
+        }
+        return 1;
+    }
+
+    /**
+     * The colour `written` says, on the colour `behind`: a name, #rgb, #rrggbb, #rrggbbaa, rgb(r,g,b), rgba(r,g,b,a),
+     * `$name` of the theme, `auto` (readable text on `behind`), `transparent`; a percentage after it lets `behind`
+     * show through. null when it says no colour.
+     */
+    static def read_color(written: string, context: style_context, behind: color) : color? {
+        text := written.trim();
+        if(context.variables != null) { text = context.variables!!.with_variables(text); }
+        words := words_of(text);
+        if(words.size() == 0) { return null; }
+        alpha : double = 1;
+        if(words.size() > 1 && io_strings.ends_with(words.last(), "%")) {
+            alpha = words.last().drop_last(1).to_double_or(100) / 100.0;
+        }
+        word := words.at(0);
+        lower := word.to_lower();
+        found : color? = null;
+        if(lower == "transparent") { return null; }
+        if(lower == "auto") { found = theme.text_on(behind); }
+        else if(io_strings.starts_with(word, "$")) { found = context.colors.find(word.substring(1)); }
+        else if(io_strings.starts_with(word, "#")) { found = hex_color(lower); alpha = alpha * hex_alpha(lower); }
+        else if(io_strings.starts_with(lower, "rgba(") && io_strings.ends_with(lower, ")")) {
+            parts := lower.substring(5, lower.size() - 1).split(",");
+            if(sizeof(parts) == 4) {
+                found = terminal#color.rgb(parts[0].trim().to_double_or(0), parts[1].trim().to_double_or(0), parts[2].trim().to_double_or(0));
+                alpha = alpha * parts[3].trim().to_double_or(1);
+            }
+        }
+        else if(context.colors.has(lower)) { found = context.colors.find(lower); }
+        else {
+            if(lower == "gray") { lower = "grey50"; }
+            else if(lower == "orange") { lower = "dark_orange"; }
+            else if(lower == "purple") { lower = "purple"; }
+            else if(lower == "pink") { lower = "pink1"; }
+            else if(lower == "brown") { lower = "#8b4513"; }
+            lower = lower.replace_all("-", "_");
+            try { found = terminal#color.parse(lower); } catch(e: exception) { found = null; }
+        }
+        if(found == null) { return null; }
+        if(alpha <= 0) { return null; }
+        if(alpha < 1) { return behind.blend(found!!, alpha); }
+        return found;
+    }
+
+    private def text_style_of(colour: string, words: string, context: style_context) : style? {
+        if(colour.size() == 0 && words.size() == 0) { return null; }
+        made := style.of();
+        if(words.size() > 0) { try { made = style.parse(words); } catch(e: exception) { } }
+        c := read_color(colour, context, background);
+        if(c != null) { made = made.color(c!!); }
+        return made;
+    }
+
+    /** works out the colours, after every declaration was applied */
+    def finish(context: style_context) {
+        cached_look = null;
+        back := read_color(background_text, context, context.behind);
+        if(back != null) { background = back!!; has_background = true; }
+        else { background = context.behind; has_background = false; }
+        text := read_color(color_text, context, background);
+        if(text != null) { color = text!!; } else { color = context.inherited_text; }
+        if(text_opacity < 1) { color = background.blend(color, text_opacity); }
+        if(opacity < 1) {
+            // a widget that is partly see-through: its colours move toward what is behind it
+            color = context.behind.blend(color, opacity);
+            if(has_background) { background = context.behind.blend(background, opacity); }
+        }
+        border_top_color = read_color(border_color_texts[0], context, background);
+        border_right_color = read_color(border_color_texts[1], context, background);
+        border_bottom_color = read_color(border_color_texts[2], context, background);
+        border_left_color = read_color(border_color_texts[3], context, background);
+        scrollbar_color = read_color(scrollbar_color_text, context, background);
+        scrollbar_background = read_color(scrollbar_background_text, context, background);
+        link_color = read_color(link_color_text, context, background);
+        border_title_look = text_style_of(title_color_text, title_style_text, context);
+        border_subtitle_look = text_style_of(subtitle_color_text, subtitle_style_text, context);
+        tint = null;
+        if(tint_text.size() > 0) {
+            words := words_of(tint_text);
+            tint_amount = 1;
+            if(words.size() > 1 && io_strings.ends_with(words.last(), "%")) { tint_amount = words.last().drop_last(1).to_double_or(100) / 100.0; }
+            if(words.size() > 0) { tint = read_color(words.at(0), context, background); }
+        }
+    }
+}
+
+/** The characters of the border kinds. Everything is static. */
+class border_chars {
+    /** the eight characters of a border kind: top left, top, top right, left, right, bottom left, bottom, bottom right */
+    static def of(kind: string) : long[] {
+        if(kind == "round") { return code_points.of("╭─╮││╰─╯"); }
+        if(kind == "solid") { return code_points.of("┌─┐││└─┘"); }
+        if(kind == "heavy") { return code_points.of("┏━┓┃┃┗━┛"); }
+        if(kind == "double") { return code_points.of("╔═╗║║╚═╝"); }
+        if(kind == "dashed") { return code_points.of("┏╍┓╏╏┗╍┛"); }
+        if(kind == "ascii") { return code_points.of("+-+||+-+"); }
+        if(kind == "tall") { return code_points.of("▊▔▎▊▎▊▁▎"); }
+        if(kind == "wide") { return code_points.of("▁▁▁▎▊▔▔▔"); }
+        if(kind == "thick") { return code_points.of("█▀████▄█"); }
+        if(kind == "outer") { return code_points.of("▛▀▜▌▐▙▄▟"); }
+        if(kind == "inner") { return code_points.of("▗▄▖▐▌▝▀▘"); }
+        if(kind == "panel") { return code_points.of("▊█▎▊▎▊▁▎"); }
+        if(kind == "hkey") { return code_points.of("▔▔▔  ▁▁▁"); }
+        if(kind == "vkey") { return code_points.of("▏ ▕▏▕▏ ▕"); }
+        return code_points.of("        ");
+    }
+}

@@ -1,0 +1,147 @@
+mod terminal;
+
+import ( std.io )
+
+/** A widget that read a state: `whole` when it read it while composing (it is composed again), else it is drawn again. */
+class state_reader {
+    who : widget;
+    whole : bool = false;
+
+    state_reader(who: widget, whole: bool) {
+        self->who = who;
+        self->whole = whole;
+    }
+}
+
+/** Who is reading states right now: the widget being composed, or the one working out what it shows. */
+class state_reads {
+    static reading := new list<state_reader>();
+}
+
+/**
+ * A value the screen depends on. Change it and what was built from it is built again; nothing reaches into the
+ * screen to change a label.
+ *
+ *     class counter base app {
+ *         count := state(0);
+ *
+ *         override def compose() {
+ *             label { "count: " + count.value };              // this label shows the new number by itself
+ *             button("+") { count.value += 1; };
+ *         }
+ *     }
+ *
+ * `value` is a property: reading it gives what is held, assigning it stores the new value and tells its readers.
+ * WHO IS TOLD: a widget whose content is a block (label { ... }) and read the state in it is drawn again; a widget
+ * that read the state in its compose() is composed again (its children are made anew). A state nobody read changes
+ * nothing on the screen. on_change { } runs a block at every change (for saving, for passing on).
+ *
+ * Changing something INSIDE a list or object a state holds does not go through `value`: call touch() afterwards.
+ * States belong to the thread that runs the app: from background work, change them inside on_main { }.
+ * This is std.guikit's state, for the terminal; Textual's analogue is a reactive attribute.
+ */
+stable class state<t> {
+    held : t;
+    private readers : list<state_reader>?;
+    private watchers : list<()()>?;
+    private rule : (t)(t)? = null;
+
+    value : t;
+        get {
+            note_reader();
+            return held;
+        }
+        set changed -> {
+            if(rule != null) { held = rule!!(changed); } else { held = changed; }
+            announce();
+        }
+
+    state(first: t) {
+        held = first;
+    }
+
+    /**
+     * Every value assigned from now on goes through `rule` first, and what the rule gives is what is stored:
+     * volume := state(5); volume.keep { v -> clamp(v, 0, 10) };
+     */
+    def keep(rule: (t)(t)) : self {
+        self->rule = rule;
+        return self;
+    }
+
+    /** the value, without signing up as a reader */
+    def peek() : t {
+        return held;
+    }
+
+    /** runs `action` every time the value changes */
+    def on_change(action: ()()) {
+        if(watchers == null) { watchers = new list<()()>(); }
+        watchers!!.add(action);
+    }
+
+    /** "something inside the value changed": the readers are told as if it had been assigned */
+    def touch() {
+        announce();
+    }
+
+    private def note_reader() {
+        if(state_reads.reading.is_empty()) { return; }
+        reader := state_reads.reading.last();
+        if(readers == null) { readers = new list<state_reader>(); }
+        foreach(known in readers!!) {
+            if(known.who == reader.who && known.whole == reader.whole) { return; }
+        }
+        readers!!.add(reader);
+    }
+
+    private def announce() {
+        if(watchers != null) {
+            foreach(action in watchers!!) { action(); }
+        }
+        if(readers == null) { return; }
+        waiting := readers!!;
+        readers = null;                     // they sign up again when they read anew
+        foreach(reader in waiting) {
+            if(!reader.who.mounted) { continue; }
+            if(reader.whole) { app.now().wants_recompose(reader.who); }
+            else { reader.who.state_changed(); }
+        }
+    }
+}
+
+/**
+ * A value worked out from states: read it with .value like a state, and whoever reads it follows the states it was
+ * worked out from.
+ *
+ *     total := derived { price.value * count.value };
+ *     label { "total: " + total.value };
+ */
+stable class derived<t> {
+    private work : ()(t);
+
+    value : t;
+        get {
+            return work();
+        }
+
+    derived(work: ()(t)) {
+        self->work = work;
+        // working it out this first time signs nobody up: a compose() that only makes it is not composed again
+        watching := state_reads.reading;
+        state_reads.reading = new list<state_reader>();
+        try { value = work(); } finally { state_reads.reading = watching; }
+    }
+}
+
+/** a value worked out from states by `work` */
+@suppress("W1001")
+def derived<t>(work: ()(t)) : derived<t> {
+    return new derived<t>(work);
+}
+
+/** a state holding `first`: count := state(0); name := state(""); */
+@suppress("W1001")
+def state<t>(first: t) : state<t> {
+    return new state<t>(first);
+}

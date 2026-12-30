@@ -1,0 +1,428 @@
+mod terminal;
+
+import ( std.io, std.data )
+
+/** A short note that shows over the screen for a few seconds (app.notify). A click takes it away at once. */
+class toast base static_text {
+    init { kind("toast"); }
+
+    toast(words: string) -> base(words) { }
+
+    override def on_click(e: mouse_event) {
+        remove();
+        e.stop();
+    }
+}
+
+/**
+ * A screen over the screen: what is under it stays visible, dimmed, and gets no keys and no clicks until this one is
+ * left. Its widgets sit in the middle; Escape leaves it.
+ *
+ *     class about base dialog {
+ *         override def compose() {
+ *             dialog_box {
+ *                 label("[bold]Tasks[/] 1.0");
+ *                 dialog_buttons { button("Close") { dismiss(); }.primary(); };
+ *             };
+ *         }
+ *     }
+ *     app.push(new about());
+ *
+ * dismiss(result) hands something back to the block given to push(screen) { result -> ... }. For the common
+ * questions there are app.alert(...), app.confirm(...) { yes -> } and app.ask(...) { answer -> }.
+ */
+class dialog base screen {
+    init {
+        kind("dialog");
+        is_modal = true;
+        bind("escape", "Close") { dismiss(); }.hidden();
+    }
+}
+
+/** The dialog behind app.alert, app.confirm and app.ask. */
+class question_dialog base dialog {
+    protected words : string;
+    protected style_of : string;
+    protected field : input? = null;
+    protected on_yes_no : (bool)()? = null;
+    protected on_answer : (string)()? = null;
+    protected on_closed : ()()? = null;
+
+    question_dialog(words: string, style_of: string) {
+        self->words = words;
+        self->style_of = style_of;
+    }
+
+    private def answer(yes: bool) {
+        typed := "";
+        if(field != null) { typed = field!!.value(); }
+        dismiss();
+        if(on_yes_no != null) { on_yes_no!!(yes); }
+        if(yes && on_answer != null) { on_answer!!(typed); }
+        if(on_closed != null) { on_closed!!(); }
+    }
+
+    override def compose() {
+        dialog_box {
+            label(words);
+            if(style_of == "ask") {
+                field = input().id("answer");
+                field!!.when_submitted { typed -> answer(true); };
+            }
+            dialog_buttons {
+                if(style_of == "alert") { button("OK") { answer(true); }.id("ok").primary(); }
+                else if(style_of == "confirm") {
+                    button("No") { answer(false); }.id("no");
+                    button("Yes") { answer(true); }.id("yes").primary();
+                } else {
+                    button("Cancel") { answer(false); }.id("cancel");
+                    button("OK") { answer(true); }.id("ok").primary();
+                }
+            };
+        };
+    }
+}
+
+/** The dialog app.show_keys() shows: the keys that work now and what they do. */
+class keys_dialog base dialog {
+    protected listed : list<binding>;
+
+    keys_dialog(listed: list<binding>) {
+        self->listed = listed;
+    }
+
+    override def compose() {
+        dialog_box {
+            label("[bold]Keys[/]");
+            shown := terminal#table.grid();
+            shown.add_column("key");
+            shown.add_column("what it does");
+            seen := new list<string>();
+            foreach(b in listed) {
+                if(b.description.size() == 0 || b.keys.is_empty() || seen.contains(b.keys.first())) { continue; }
+                seen.add(b.keys.first());
+                shown.add_row(list_of<string>(io_strings.join(b.keys, ", ") + "  ", b.description));
+            }
+            shown.add_row(list_of<string>("tab, shift+tab  ", "the next widget, the one before"));
+            shown.add_row(list_of<string>("ctrl+p  ", "the command palette"));
+            shown.add_row(list_of<string>("ctrl+q  ", "leave the app"));
+            show(shown);
+            dialog_buttons { button("Close") { dismiss(); }.primary(); };
+        };
+    }
+}
+
+/** Something the command palette offers: a name, a line of help, and what it does. */
+class command {
+    name : string;
+    help : string;
+    action : ()();
+    protected from_source : bool = false;
+
+    command(name: string, help: string, action: ()()) {
+        self->name = name;
+        self->help = help;
+        self->action = action;
+    }
+}
+
+/**
+ * The command palette: a line to type in and the commands that match it. Ctrl+P opens it. It offers the commands
+ * the app added (app.command("Export", "Write the list to a file") { ... }), the app's key bindings, one command
+ * for each theme, and Quit. Typing narrows the list (the letters typed must appear in a name in that order);
+ * Enter runs the command under the cursor, Escape leaves.
+ */
+class palette base dialog {
+    protected all := new list<command>();
+    protected matching := new list<command>();
+    protected field : input? = null;
+    protected found : option_list? = null;
+    /** more commands, by what is typed */
+    sources := new list<(string)(list<command>)>();
+
+    init { kind("palette"); }
+
+    palette(all: list<command>) {
+        self->all = all;
+    }
+
+    /** do the letters of `typed` appear in `name` in that order? */
+    static def matches(name: string, typed: string) : bool {
+        if(typed.size() == 0) { return true; }
+        wanted := code_points.of(typed.to_lower());
+        have := code_points.of(name.to_lower());
+        at : long = 0;
+        for(i : long = 0; i < sizeof(have) && at < sizeof(wanted); i++) {
+            if(have[i] == wanted[at]) { at++; }
+        }
+        return at == sizeof(wanted);
+    }
+
+    private def narrow(typed: string) {
+        matching.clear();
+        list := found!!;
+        list.clear();
+        offered := new list<command>();
+        offered.add_all(all);
+        foreach(source in sources) {
+            // (what a source gives was chosen for the letters typed: it is not narrowed again)
+            foreach(one in source(typed)) { one.from_source = true; offered.add(one); }
+        }
+        foreach(one in offered) {
+            if(!one.from_source && !matches(one.name, typed)) { continue; }
+            matching.add(one);
+            if(one.help.size() > 0) { list.add(markup.escape(one.name) + "  [dim]" + markup.escape(one.help) + "[/]"); }
+            else { list.add(markup.escape(one.name)); }
+        }
+    }
+
+    private def run_at(position: long) {
+        if(position < 0 || position >= matching.size()) { return; }
+        chosen := matching.at(position);
+        dismiss();
+        chosen.action();
+    }
+
+    override def compose() {
+        container {
+            field = input("Search for commands ...").id("palette_input");
+            found = option_list().id("palette_list");
+        }.kind("palette_box");
+        field!!.when_changed { typed -> narrow(typed); };
+        field!!.when_submitted { typed -> run_at(found!!.highlighted()); };
+        found!!.when_selected { position, words -> run_at(position); };
+        narrow("");
+    }
+
+    override def on_key(e: key_event) {
+        // the list follows the arrows while the typing line keeps the focus
+        if(e.key == "down" || e.key == "up" || e.key == "pageup" || e.key == "pagedown") {
+            if(found != null && !found!!.has_focus()) { found!!.on_key(e); }
+            e.stop();
+            return;
+        }
+        base->on_key(e);
+    }
+}
+
+mutate app {
+    protected rack : container? = null;
+    protected hint_box : static_text? = null;
+    protected hint_timer : timer? = null;
+    protected hint_for : widget? = null;
+    protected commands := new list<command>();
+    protected command_sources := new list<(string)(list<command>)>();
+    protected copied : string = "";
+
+    // ------------------------------------------------------------------------------------------ notes
+
+    /** shows `words` over the corner of the screen for a few seconds */
+    def notify(words: string) : toast {
+        return notify(words, "information", 4);
+    }
+
+    /** a note of a kind - "information", "success", "warning", "error" - that stays for `seconds` (0: until clicked) */
+    def notify(words: string, severity: string, seconds: double) : toast {
+        made := new toast(words);
+        made.add_class(severity);
+        on := screen();
+        if(rack == null || !rack!!.mounted || rack!!.parent == null || rack!!.parent!! != on) {
+            rack = new container("toast_rack");
+            rack!!.click_through = true;
+            on.mount(rack!!);
+        }
+        rack!!.mount(made);
+        if(seconds > 0) { after(seconds) { -> if(made.mounted) { made.remove(); } }; }
+        return made;
+    }
+
+    // ------------------------------------------------------------------------------------------ questions
+
+    /** a dialog that says `words` and has one button */
+    def alert(words: string) {
+        push(new question_dialog(words, "alert"));
+    }
+
+    /** a dialog that says `words`; `then` runs when it is closed */
+    def alert(words: string, then: ()()) {
+        asked := new question_dialog(words, "alert");
+        asked.on_closed = then;
+        push(asked);
+    }
+
+    /** a dialog with Yes and No; `then` gets true for Yes */
+    def confirm(words: string, then: (bool)()) {
+        asked := new question_dialog(words, "confirm");
+        asked.on_yes_no = then;
+        push(asked);
+    }
+
+    /** a dialog with a line to type in; `then` gets what was typed when OK or Enter was pressed */
+    def ask(words: string, then: (string)()) {
+        asked := new question_dialog(words, "ask");
+        asked.on_answer = then;
+        push(asked);
+    }
+
+    // ------------------------------------------------------------------------------------------ commands
+
+    /** adds a command to the command palette (Ctrl+P) */
+    def command(name: string, help: string, action: ()()) : self {
+        commands.add(new terminal#command(name, help, action));
+        return self;
+    }
+
+    /**
+     * Commands that depend on what is typed into the palette: `source` gets the letters typed and gives the
+     * commands to offer for them (files that match, pages of a manual ...).
+     */
+    def commands_from(source: (string)(list<terminal#command>)) : self {
+        command_sources.add(source);
+        return self;
+    }
+
+    /** a dialog that lists the keys that work now and what they do */
+    def show_keys() {
+        push(new keys_dialog(active_bindings()));
+    }
+
+    /** opens the command palette */
+    def open_palette() {
+        if(screen() is palette) { return; }
+        offered := new list<terminal#command>();
+        offered.add_all(commands);
+        foreach(b in active_bindings()) {
+            if(b.description.size() > 0 && b.keys.is_not_empty()) { offered.add(new terminal#command(b.description, "key " + b.keys.first(), b.action)); }
+        }
+        foreach(name in terminal#theme.names()) {
+            chosen := name;
+            offered.add(new terminal#command("Theme: " + name, "change the colours", { -> theme(chosen); }));
+        }
+        offered.add(new terminal#command("Keys", "what the keys do", { -> show_keys(); }));
+        offered.add(new terminal#command("Quit", "leave the app", { -> quit(); }));
+        opened := new palette(offered);
+        opened.sources = command_sources;
+        push(opened);
+    }
+
+    // ------------------------------------------------------------------------------------------ the clipboard
+
+    /** copies `words`: to the app's own clipboard, and to the system's where the terminal allows it (OSC 52) */
+    def copy(words: string) {
+        copied = words;
+        write_out(io_strings.from_char(27) + "]52;c;" + base64.encode(words) + io_strings.from_char(7));
+    }
+
+    /** what was copied last in this app */
+    def clipboard() : string {
+        return copied;
+    }
+
+    // ------------------------------------------------------------------------------------------ hints at the pointer
+
+    protected def pointer_moved(over: widget?, column: long, row: long) {
+        if(hint_box != null) {
+            if(hint_box!!.mounted) { hint_box!!.remove(); }
+            hint_box = null;
+        }
+        if(hint_timer != null) { hint_timer!!.stop(); hint_timer = null; }
+        // the nearest widget around the pointer that has a tip
+        at : widget? = over;
+        while(at != null && at!!.tip.size() == 0) { at = at!!.parent; }
+        hint_for = at;
+        if(at == null) { return; }
+        said := at!!.tip;
+        hint_timer = after(0.5) { -> show_hint(said, column, row); };
+    }
+
+    private def show_hint(said: string, column: long, row: long) {
+        hint_timer = null;
+        if(hint_for == null || !hint_for!!.mounted) { return; }
+        made := new static_text(said);
+        made.kind("tooltip");
+        made.click_through = true;
+        size : long = markup.parse(said).cell_len() + 2;
+        if(size > 40) { size = 40; }
+        left : long = column + 1;
+        if(left + size > width()) { left = width() - size; }
+        if(left < 0) { left = 0; }
+        top : long = row + 1;
+        if(top >= height() - 1) { top = row - 1; }
+        made.prop("offset", "" + left + " " + top);
+        hint_box = made;
+        screen().mount(made);
+    }
+
+    // ------------------------------------------------------------------------------------------ movement
+
+    /**
+     * Runs `step` about thirty times a second for `seconds`, with how far the time has come: 0 at the start, 1 at
+     * the end, eased so that the movement starts and ends gently. stop() on the timer ends it early.
+     *
+     *     animate(0.3) { t -> box.offset(40 - 40 * t, 0); };
+     */
+    def animate(seconds: double, step: (double)()) : timer {
+        return animate(seconds, "in_out_cubic", step);
+    }
+
+    /** the same, eased by name: "linear", "in_cubic", "out_cubic", "in_out_cubic", "out_bounce", "out_elastic" */
+    def animate(seconds: double, easing: string, step: (double)()) : timer {
+        started : long = nano_time() / 1000000;
+        length : long = seconds * 1000;
+        if(length < 1) { length = 1; }
+        made : timer? = null;
+        made = every(0.033) { ->
+            passed : double = (nano_time() / 1000000 - started) * 1.0 / length;
+            if(passed >= 1) {
+                step(1);
+                made!!.stop();
+            } else { step(ease.at(easing, passed)); }
+        };
+        return made!!;
+    }
+}
+
+/** The curves an animation can follow. Everything is static. */
+class ease {
+    /** how far a movement eased by `name` has come when the time has come `t` of the way (both 0 .. 1) */
+    static def at(name: string, t: double) : double {
+        if(t <= 0) { return 0; }
+        if(t >= 1) { return 1; }
+        if(name == "linear") { return t; }
+        if(name == "in_cubic") { return t * t * t; }
+        if(name == "out_cubic") { u : double = 1 - t; return 1 - u * u * u; }
+        if(name == "out_bounce") {
+            if(t < 1 / 2.75) { return 7.5625 * t * t; }
+            if(t < 2 / 2.75) { u : double = t - 1.5 / 2.75; return 7.5625 * u * u + 0.75; }
+            if(t < 2.5 / 2.75) { u : double = t - 2.25 / 2.75; return 7.5625 * u * u + 0.9375; }
+            u : double = t - 2.625 / 2.75;
+            return 7.5625 * u * u + 0.984375;
+        }
+        if(name == "out_elastic") {
+            u : double = 1 - t;
+            return 1 - u * u * u * (1 - 6 * t * u);
+        }
+        // in_out_cubic
+        if(t < 0.5) { return 4 * t * t * t; }
+        u : double = 2 - 2 * t;
+        return 1 - u * u * u / 2;
+    }
+}
+
+// ==================================================================== the words
+
+/** the box of a dialog: its widgets one under the other, in a frame in the middle of the screen */
+def dialog_box(block: ()()) : container {
+    made := new container("dialog_box");
+    widget.composing.add(made);
+    try { block(); } finally { widget.composing.pop_last(); }
+    return add<container>(made);
+}
+
+/** the row of buttons at the bottom of a dialog */
+def dialog_buttons(block: ()()) : container {
+    made := new container("dialog_buttons");
+    widget.composing.add(made);
+    try { block(); } finally { widget.composing.pop_last(); }
+    return add<container>(made);
+}

@@ -1,0 +1,482 @@
+mod terminal;
+
+import ( std.io, std.system )
+
+/**
+ * A bar that fills as work gets done.
+ *
+ *     bar := loading_bar(200).id("download");             // 200 steps
+ *     bar.advance(10);   bar.update(120);   bar.done();
+ *     loading_bar();                                       // no total: a piece of the bar runs to and fro
+ *
+ * At its right it shows how far it is in percent (bare() leaves that out). It sends "loading_bar.finished" once
+ * when it is full. (The package's `progress` prints bars outside an app; this is the widget.)
+ */
+class loading_bar base widget {
+    protected goal : double = 0;
+    protected so_far : double = 0;
+    protected with_percent : bool = true;
+    protected ticking : timer? = null;
+    protected step : long = 0;
+    protected said_finished : bool = false;
+
+    init { kind("loading_bar"); }
+
+    loading_bar() { }
+
+    loading_bar(goal: double) {
+        self->goal = goal;
+    }
+
+    /** how many steps there are in all (0: not known) */
+    def total(goal: double) : self { self->goal = goal; watch(); refresh(); return self; }
+    /** `steps` more are done */
+    def advance(steps: double) : self { return update(so_far + steps); }
+    /** this many are done */
+    def update(completed: double) : self {
+        so_far = completed;
+        if(goal > 0 && so_far >= goal && !said_finished) { said_finished = true; post("finished"); }
+        refresh();
+        return self;
+    }
+    /** all are done */
+    def done() : self { if(goal <= 0) { goal = 1; watch(); } return update(goal); }
+    /** without the percentage at the right */
+    def bare() : self { with_percent = false; return self; }
+
+    /** how much is done: 0 .. 1 */
+    def fraction() : double {
+        if(goal <= 0) { return 0; }
+        part : double = so_far / goal;
+        if(part < 0) { return 0; }
+        if(part > 1) { return 1; }
+        return part;
+    }
+
+    private def watch() {
+        if(!mounted) { return; }
+        if(goal <= 0 && ticking == null) { ticking = app.now().every(0.08) { step++; refresh(); }; }
+        else if(goal > 0 && ticking != null) { ticking!!.stop(); ticking = null; }
+    }
+
+    override def on_mount() { watch(); }
+    override def on_unmount() { if(ticking != null) { ticking!!.stop(); ticking = null; } }
+
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        track := style.of_color(colors.color("surface-lighten-3"));
+        filled := style.of_color(colors.color("primary"));
+        if(goal > 0 && so_far >= goal) { filled = style.of_color(colors.color("success")); }
+        room : long = c.width;
+        if(with_percent && goal > 0) { room -= 5; }
+        if(room < 1) { return; }
+        c.across(0, 0, room, 9473, track);
+        if(goal <= 0) {
+            piece : long = room / 4;
+            if(piece < 1) { piece = 1; }
+            span : long = room - piece;
+            at : long = 0;
+            if(span > 0) { at = step % (span * 2); if(at > span) { at = span * 2 - at; } }
+            c.across(at, 0, piece, 9473, filled);
+            return;
+        }
+        full : long = room * fraction();
+        c.across(0, 0, full, 9473, filled);
+        if(with_percent) {
+            percent : long = fraction() * 100;
+            c.text(room + 1, 0, ("" + percent + "%").pad_start(4), null);
+        }
+    }
+}
+
+/**
+ * Something that moves while the app waits: loading() or loading("Fetching ...").
+ * It takes all the room it is given and sits in its middle.
+ */
+class loading_indicator base widget {
+    protected words : string = "";
+    protected ticking : timer? = null;
+    protected step : long = 0;
+    private static shapes : long[]? = null;
+
+    init { kind("loading"); }
+
+    loading_indicator() { }
+
+    loading_indicator(words: string) {
+        self->words = words;
+    }
+
+    override def on_mount() { ticking = app.now().every(0.08) { step++; refresh(); }; }
+    override def on_unmount() { if(ticking != null) { ticking!!.stop(); ticking = null; } }
+
+    override def content_width() : long { return cells.cell_len(words) + 2; }
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        if(shapes == null) { shapes = code_points.of("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"); }
+        all : long[] = shapes!!;
+        shown := code_points.to_string(all, step % sizeof(all), step % sizeof(all) + 1);
+        if(words.size() > 0) { shown = shown + " " + words; }
+        left : long = 0;
+        top : long = 0;
+        if(look.content_align_x == "center") { left = (c.width - cells.cell_len(shown)) / 2; }
+        if(look.content_align_y == "middle") { top = c.height / 2; }
+        c.text(left, top, shown, null);
+    }
+}
+
+/**
+ * Numbers as a small chart of one line: sparkline(values). Each cell shows the largest value of its share of the
+ * numbers, as a bar of one of eight heights; given more lines (height(3)) the bars are that much taller. update(values) shows other numbers.
+ */
+class sparkline base widget {
+    protected values := new list<double>();
+
+    init { kind("sparkline"); }
+
+    sparkline() { }
+
+    sparkline(values: list<double>) {
+        self->values = values;
+    }
+
+    /** other numbers */
+    def update(values: list<double>) : self { self->values = values; refresh(); return self; }
+    /** one more number at the end */
+    def push(value: double) : self { values.add(value); refresh(); return self; }
+
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        if(values.is_empty() || c.width <= 0) { return; }
+        bars := code_points.of("▁▂▃▄▅▆▇█");
+        least : double = values.at(0);
+        most : double = values.at(0);
+        foreach(v in values) { if(v < least) { least = v; } if(v > most) { most = v; } }
+        n : long = values.size();
+        for(column : long = 0; column < c.width; column++) {
+            from : long = column * n / c.width;
+            to : long = (column + 1) * n / c.width;
+            if(to <= from) { to = from + 1; }
+            if(from >= n) { break; }
+            top : double = values.at(from);
+            for(i : long = from; i < to && i < n; i++) { if(values.at(i) > top) { top = values.at(i); } }
+            // a taller room gives a taller chart: eight heights for every line, filled from the bottom
+            steps : long = c.height * 8;
+            level : long = 0;
+            if(most > least) { level = (top - least) / (most - least) * (steps - 0.001); }
+            for(row : long = 0; row < c.height; row++) {
+                under : long = (c.height - 1 - row) * 8;
+                if(level >= under + 8) { c.points(column, row, new long[] { bars[7] }, null); }
+                else if(level >= under) { c.points(column, row, new long[] { bars[level - under] }, null); }
+            }
+        }
+    }
+}
+
+/**
+ * Numbers in tall characters, three lines high: digits("12:45"). It draws the digits, and . , : + - and spaces;
+ * other characters are shown small. update(words) shows other ones.
+ */
+class digits base widget {
+    protected words : string = "";
+
+    init { kind("digits"); }
+
+    digits(words: string) {
+        self->words = words;
+    }
+
+    def update(words: string) : self { self->words = words; relayout(); return self; }
+
+    private static def shape(c: long) : string {
+        when(c) {
+            '0' -> { return "╭─╮│ │╰─╯"; }
+            '1' -> { return "╶╮  │ ╶┴╴"; }
+            '2' -> { return "╶─╮┌─┘└─╴"; }
+            '3' -> { return "╶─╮ ─┤╶─╯"; }
+            '4' -> { return "╷ ╷╰─┤  ╵"; }
+            '5' -> { return "╭─╴╰─╮╶─╯"; }
+            '6' -> { return "╭─╴├─╮╰─╯"; }
+            '7' -> { return "╶─┐  │  ╵"; }
+            '8' -> { return "╭─╮├─┤╰─╯"; }
+            '9' -> { return "╭─╮╰─┤╶─╯"; }
+            '-' -> { return "   ╶─╴   "; }
+            '+' -> { return " ╷ ╶┼╴ ╵ "; }
+            else -> { return ""; }
+        }
+    }
+
+    private static def narrow(c: long) : string {
+        if(c == ':') { return " : "; }
+        if(c == '.') { return "  ."; }
+        if(c == ',') { return "  ,"; }
+        if(c == ' ') { return "   "; }
+        return "";
+    }
+
+    override def content_width() : long {
+        total : long = 0;
+        foreach(p in code_points.of(words)) {
+            if(shape(p).size() > 0) { total += 3; } else { total += 1; }
+        }
+        return total;
+    }
+
+    override def content_height(wide: long) : long { return 3; }
+
+    override def paint(c: canvas) {
+        at : long = 0;
+        if(look.content_align_x == "center") { at = (c.width - content_width()) / 2; }
+        else if(look.content_align_x == "right") { at = c.width - content_width(); }
+        foreach(p in code_points.of(words)) {
+            drawn := shape(p);
+            if(drawn.size() > 0) {
+                cells_of := code_points.of(drawn);
+                for(row : long = 0; row < 3; row++) {
+                    c.points(at, row, code_points.slice(cells_of, row * 3, row * 3 + 3), null);
+                }
+                at += 3;
+                continue;
+            }
+            small := narrow(p);
+            if(small.size() == 3) {
+                for(row : long = 0; row < 3; row++) { c.text(at, row, small.substring(row, row + 1), null); }
+            } else { c.points(at, 1, new long[] { p }, null); }
+            at += 1;
+        }
+    }
+}
+
+/**
+ * A line between things: divider(). heavy(), doubled(), dashed() pick the line; vertical() turns it upright
+ * (between widgets laid side by side). (The package's `rule` prints a line outside an app; this is the widget.)
+ */
+class divider base widget {
+    protected across_char : long = 9472;
+    protected down_char : long = 9474;
+    protected upright : bool = false;
+
+    init { kind("divider"); }
+
+    def heavy() : self { across_char = 9473; down_char = 9475; refresh(); return self; }
+    def doubled() : self { across_char = 9552; down_char = 9553; refresh(); return self; }
+    def dashed() : self { across_char = 9548; down_char = 9550; refresh(); return self; }
+    def vertical() : self { upright = true; add_class("vertical"); return self; }
+
+    override def content_width() : long { return 1; }
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        if(upright) { c.down(0, 0, c.height, down_char, null); }
+        else { c.across(0, 0, c.width, across_char, null); }
+    }
+}
+
+/**
+ * Words that open an address when pressed: link("the site", "https://sharp-lang.org"). Enter or a click hands the
+ * address to the system's browser - or runs the block given with when_opened { address -> ... } in its place.
+ * It sends "link.opened" (`text` is the address).
+ */
+class link base widget {
+    protected words : string = "";
+    protected address : string = "";
+    protected opened_actions := new list<(string)()>();
+
+    init { kind("link"); focusable = true; }
+
+    link(words: string, address: string) {
+        self->words = words;
+        self->address = address;
+    }
+
+    def when_opened(action: (string)()) : self { opened_actions.add(action); return self; }
+
+    /** opens the address */
+    def open() {
+        post("opened", address, 0);
+        if(opened_actions.is_not_empty()) {
+            foreach(action in opened_actions) { action(address); }
+            return;
+        }
+        try {
+            if(platform_info.is_windows()) { process.run("cmd /c start \"\" " + process.quote(address)); }
+            else if(process.command_exists("xdg-open")) { process.run("xdg-open " + process.quote(address)); }
+            else { process.run("open " + process.quote(address)); }
+        } catch(e: exception) { }
+    }
+
+    override def content_width() : long { return cells.cell_len(words); }
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        c.text(0, 0, words, null);
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "enter") { open(); e.stop(); return; }
+        base->on_key(e);
+    }
+
+    override def on_click(e: mouse_event) {
+        open();
+        e.stop();
+    }
+}
+
+/** A coloured box with its name in the middle, to stand where a widget will be while a screen is designed. */
+class placeholder base widget {
+    protected words : string = "";
+
+    init { kind("placeholder"); }
+
+    placeholder() { }
+
+    placeholder(words: string) {
+        self->words = words;
+    }
+
+    override def paint(c: canvas) {
+        shown := words;
+        if(shown.size() == 0) { shown = id_name; }
+        if(shown.size() == 0) { shown = "placeholder"; }
+        c.centered(c.height / 2, shown, null);
+        size := "" + wide + " x " + tall;
+        if(c.height > 2) { c.centered(c.height / 2 + 1, size, style.of().dim()); }
+    }
+}
+
+/**
+ * Lines that keep coming: a log.
+ *
+ *     log := log_view().id("log");
+ *     log.write("started");
+ *     log.write("[green]ok[/] 12 files");                  // markup
+ *     log.write(terminal.table { ... });                    // anything renderable
+ *     log.max_lines(1000);                                  // the oldest lines go
+ *
+ * It follows its end while it shows the end; after scrolling up it stays where it is. The arrow and page keys
+ * scroll while it has the focus. clear() empties it; plain() takes brackets as they are.
+ */
+class log_view base widget {
+    protected lines := new list<list<segment> >();
+    protected most : long = 0;
+    protected uses_markup : bool = true;
+    protected widest : long = 0;
+
+    init { kind("log_view"); focusable = true; }
+
+    /** brackets are written as they are, not read as markup */
+    def plain() : self { uses_markup = false; return self; }
+    /** no more than `count` lines are kept */
+    def max_lines(count: long) : self { most = count; trim(); return self; }
+
+    def line_count() : long { return lines.size(); }
+
+    private def trim() {
+        if(most > 0 && lines.size() > most) { lines.remove_range(0, lines.size() - most); }
+    }
+
+    private def added(follow: bool) {
+        trim();
+        if(follow) { stick_to_end = true; }
+        relayout();
+    }
+
+    private def at_end() : bool {
+        return scroll_y >= max_scroll_y();
+    }
+
+    /** one more line (or several, at the line ends in `words`) */
+    def write(words: string) : self {
+        follow : bool = at_end();
+        foreach(one in words.split("\n")) {
+            shown : text = new text(one);
+            if(uses_markup) { shown = markup.parse(one); }
+            size : long = shown.cell_len();
+            if(size > widest) { widest = size; }
+            lines.add(shown.render_segments(""));
+        }
+        added(follow);
+        return self;
+    }
+
+    /** anything renderable, at the log's width */
+    def write(thing: renderable) : self {
+        follow : bool = at_end();
+        room : long = content_wide;
+        if(room <= 0) { room = 80; }
+        foreach(line in renderer.render_lines(thing, render_options.of(room), null, false, false)) {
+            size : long = segments.get_line_length(line);
+            if(size > widest) { widest = size; }
+            lines.add(line);
+        }
+        added(follow);
+        return self;
+    }
+
+    def clear() : self {
+        lines.clear();
+        widest = 0;
+        scroll_to(0, 0);
+        relayout();
+        return self;
+    }
+
+    override def content_width() : long { return widest; }
+    override def content_height(wide: long) : long { return lines.size(); }
+
+    override def paint(c: canvas) {
+        last : long = c.last_seen();
+        for(row : long = c.first_seen(); row <= last && row < lines.size(); row++) {
+            c.line(0, row, lines.at(row));
+        }
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "up") { scroll_by(0, -1); e.stop(); }
+        else if(e.key == "down") { scroll_by(0, 1); e.stop(); }
+        else if(e.key == "left") { scroll_by(-4, 0); e.stop(); }
+        else if(e.key == "right") { scroll_by(4, 0); e.stop(); }
+        else if(e.key == "pageup") { scroll_page_up(); e.stop(); }
+        else if(e.key == "pagedown") { scroll_page_down(); e.stop(); }
+        else if(e.key == "home") { scroll_home(); e.stop(); }
+        else if(e.key == "end") { scroll_end(); e.stop(); }
+        else { base->on_key(e); }
+    }
+}
+
+// ==================================================================== the words
+
+/** a bar that fills as work gets done, `goal` steps long */
+@suppress("W1001")
+def loading_bar(goal: double) : loading_bar { return add<loading_bar>(new loading_bar(goal)); }
+/** a bar for work whose length is not known */
+@suppress("W1001")
+def loading_bar() : loading_bar { return add<loading_bar>(new loading_bar()); }
+/** something that moves while the app waits */
+def loading() : loading_indicator { return add<loading_indicator>(new loading_indicator()); }
+def loading(words: string) : loading_indicator { return add<loading_indicator>(new loading_indicator(words)); }
+/** numbers as a chart of one line */
+@suppress("W1001")
+def sparkline(values: list<double>) : sparkline { return add<sparkline>(new sparkline(values)); }
+/** numbers in tall characters */
+@suppress("W1001")
+def digits(words: string) : digits { return add<digits>(new digits(words)); }
+/** a line between things */
+@suppress("W1001")
+def divider() : divider { return add<divider>(new divider()); }
+/** words that open an address */
+@suppress("W1001")
+def link(words: string, address: string) : link { return add<link>(new link(words, address)); }
+/** a coloured box that stands where a widget will be */
+@suppress("W1001")
+def placeholder() : placeholder { return add<placeholder>(new placeholder()); }
+@suppress("W1001")
+def placeholder(words: string) : placeholder { return add<placeholder>(new placeholder(words)); }
+/** lines that keep coming */
+@suppress("W1001")
+def log_view() : log_view { return add<log_view>(new log_view()); }

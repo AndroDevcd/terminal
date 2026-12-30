@@ -1,0 +1,233 @@
+mod terminal;
+
+import ( std.io, std.text )
+
+/**
+ * What a widget draws on: a rectangle of a frame with its own (0, 0) in its top left corner. Whatever is drawn
+ * outside the rectangle is cut off, so a widget cannot draw over its neighbours, and a scrolled widget draws its
+ * whole content and only the visible part arrives.
+ *
+ *     override def paint(c: canvas) {
+ *         c.text(0, 0, "Name:", style.of().bold());
+ *         c.text(6, 0, name);
+ *         c.fill(0, 1, c.width, 1, style.of().on("blue"));
+ *         c.draw(terminal.table { ... }, 0, 2);            // anything renderable: a table, a tree, a panel, a text
+ *     }
+ *
+ * Every style is laid over the canvas's own (`under`: the text colour and background of the widget), so text without
+ * a background shows on the widget's background. `area(x, y, width, height)` gives a canvas for a part of this one.
+ */
+class canvas {
+    /** the frame drawn into */
+    target : frame;
+    /** the size of the drawing area */
+    width : long = 0;
+    height : long = 0;
+    /** the look everything is laid over */
+    under : style = style.none();
+
+    // where this canvas's (0, 0) is in the frame, and the part of the frame it may change
+    protected origin_x : long = 0;
+    protected origin_y : long = 0;
+    protected clip_left : long = 0;
+    protected clip_top : long = 0;
+    protected clip_right : long = 0;
+    protected clip_bottom : long = 0;
+
+    /** a canvas over the whole of `target` */
+    canvas(target: frame) {
+        self->target = target;
+        width = target.width;
+        height = target.height;
+        clip_right = target.width;
+        clip_bottom = target.height;
+    }
+
+    /** a canvas for the rectangle at (x, y) of this one; what it draws is cut to this canvas and to the rectangle */
+    def area(x: long, y: long, area_width: long, area_height: long) : canvas {
+        made := new canvas(target);
+        made.under = under;
+        made.width = max_of(area_width, 0);
+        made.height = max_of(area_height, 0);
+        made.origin_x = origin_x + x;
+        made.origin_y = origin_y + y;
+        made.clip_left = max_of(clip_left, made.origin_x);
+        made.clip_top = max_of(clip_top, made.origin_y);
+        made.clip_right = min_of(clip_right, made.origin_x + made.width);
+        made.clip_bottom = min_of(clip_bottom, made.origin_y + made.height);
+        return made;
+    }
+
+    /** a canvas for the rectangle at the cell (column, row) of the screen; what it draws is cut to this canvas and to the rectangle */
+    def window(column: long, row: long, area_width: long, area_height: long) : canvas {
+        return area(column - origin_x, row - origin_y, area_width, area_height);
+    }
+
+    /** the first and the last line of this canvas that can be seen (for content that draws only what shows) */
+    def first_seen() : long { return max_of(clip_top - origin_y, 0); }
+    def last_seen() : long { return min_of(clip_bottom - origin_y, height) - 1; }
+
+    /** this drawing area moved by (dx, dy) without changing what may be drawn on: for scrolled content */
+    def moved(dx: long, dy: long) : canvas {
+        made := new canvas(target);
+        made.under = under;
+        made.width = width;
+        made.height = height;
+        made.origin_x = origin_x + dx;
+        made.origin_y = origin_y + dy;
+        made.clip_left = clip_left;
+        made.clip_top = clip_top;
+        made.clip_right = clip_right;
+        made.clip_bottom = clip_bottom;
+        return made;
+    }
+
+    /** this canvas with `look` laid over its own */
+    def over(look: style?) : canvas {
+        made := moved(0, 0);
+        made.under = under.combine(look);
+        return made;
+    }
+
+    /** true when nothing drawn here can be seen */
+    def is_hidden() : bool {
+        return clip_right <= clip_left || clip_bottom <= clip_top;
+    }
+
+    private static def max_of(a: long, b: long) : long { if(a > b) { return a; } return b; }
+    private static def min_of(a: long, b: long) : long { if(a < b) { return a; } return b; }
+
+    private def number_of(look: style?) : long {
+        if(look == null) { return look_table.id_of(under); }
+        return look_table.id_of(under.combine(look));
+    }
+
+    private def put(x: long, y: long, point: long, look: long, wide: bool) {
+        ax : long = origin_x + x;
+        ay : long = origin_y + y;
+        if(ay < clip_top || ay >= clip_bottom || ax < clip_left || ax >= clip_right) { return; }
+        if(wide && ax + 1 >= clip_right) { target.put(ax, ay, 32, look, false); return; }
+        target.put(ax, ay, point, look, wide);
+    }
+
+    /** `words` at (x, y) in `look`; a line end stops it. Returns the cells it took. */
+    def text(x: long, y: long, words: string, look: style?) : long {
+        ay : long = origin_y + y;
+        if(ay < clip_top || ay >= clip_bottom) { return cells.cell_len(words); }
+        return points(x, y, code_points.of(words), look);
+    }
+
+    def text(x: long, y: long, words: string) : long {
+        return text(x, y, words, null);
+    }
+
+    /** the characters `chars` at (x, y) in `look`. Returns the cells they took. */
+    def points(x: long, y: long, chars: long[], look: style?) : long {
+        id : long = number_of(look);
+        at : long = x;
+        n : long = sizeof(chars);
+        for(i : long = 0; i < n; i++) {
+            p : long = chars[i];
+            if(p == 10) { break; }
+            if(p < 128) {
+                if(p < 32) { continue; }
+                put(at, y, p, id, false);
+                at++;
+                continue;
+            }
+            w : long = cells.width_of(p);
+            if(w <= 0) { continue; }
+            put(at, y, p, id, w == 2);
+            at += w;
+        }
+        return at - x;
+    }
+
+    /** one line of segments at (x, y). Returns the cells they took. */
+    def line(x: long, y: long, pieces: list<segment>) : long {
+        at : long = x;
+        foreach(piece in pieces) {
+            if(piece.is_control) { continue; }
+            at += text(at, y, piece.text, piece.look);
+        }
+        return at - x;
+    }
+
+    /** lines of segments from (x, y) down */
+    def lines(x: long, y: long, all: list<list<segment> >) {
+        row : long = y;
+        foreach(one in all) {
+            line(x, row, one);
+            row++;
+        }
+    }
+
+    /** anything renderable (a text, a table, a tree, a panel ...) at (x, y), `wide` cells wide. Returns its height. */
+    def draw(thing: renderable, x: long, y: long, wide: long) : long {
+        if(wide <= 0) { return 0; }
+        all := renderer.render_lines(thing, render_options.of(wide), null, false, false);
+        lines(x, y, all);
+        return all.size();
+    }
+
+    /** anything renderable at (x, y), as wide as the canvas allows */
+    def draw(thing: renderable, x: long, y: long) : long {
+        return draw(thing, x, y, width - x);
+    }
+
+    /** the rectangle filled with the character `point` in `look` */
+    def fill(x: long, y: long, wide: long, tall: long, point: long, look: style?) {
+        id : long = number_of(look);
+        // only the part that can be seen
+        x0 : long = max_of(x, clip_left - origin_x);
+        y0 : long = max_of(y, clip_top - origin_y);
+        x1 : long = min_of(x + wide, clip_right - origin_x);
+        y1 : long = min_of(y + tall, clip_bottom - origin_y);
+        for(row : long = y0; row < y1; row++) {
+            for(column : long = x0; column < x1; column++) {
+                target.put(origin_x + column, origin_y + row, point, id, false);
+            }
+        }
+    }
+
+    /** the rectangle blank, in `look` (its background is what shows) */
+    def fill(x: long, y: long, wide: long, tall: long, look: style?) {
+        fill(x, y, wide, tall, 32, look);
+    }
+
+    /** the whole canvas blank, in its own look */
+    def clear() {
+        fill(0, 0, width, height, 32, null);
+    }
+
+    /** `look` laid over the cells that are there: the characters stay (a highlight, a selection, a dimmed screen) */
+    def tint(x: long, y: long, wide: long, tall: long, look: style) {
+        x0 : long = max_of(x, clip_left - origin_x);
+        y0 : long = max_of(y, clip_top - origin_y);
+        x1 : long = min_of(x + wide, clip_right - origin_x);
+        y1 : long = min_of(y + tall, clip_bottom - origin_y);
+        for(row : long = y0; row < y1; row++) {
+            for(column : long = x0; column < x1; column++) {
+                ax : long = origin_x + column;
+                ay : long = origin_y + row;
+                i : long = ay * target.width + ax;
+                target.looks[i] = look_table.id_of(look_table.style_of(target.looks[i]).combine(look));
+            }
+        }
+    }
+
+    /** a line of `point` from (x, y) to the right */
+    def across(x: long, y: long, wide: long, point: long, look: style?) {
+        fill(x, y, wide, 1, point, look);
+    }
+
+    /** a line of `point` from (x, y) down */
+    def down(x: long, y: long, tall: long, point: long, look: style?) {
+        fill(x, y, 1, tall, point, look);
+    }
+
+    /** `words` in the middle of line `y` */
+    def centered(y: long, words: string, look: style?) {
+        text((width - cells.cell_len(words)) / 2, y, words, look);
+    }
+}

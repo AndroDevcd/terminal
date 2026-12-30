@@ -44,6 +44,8 @@ class style {
     set_attributes : long = 0;
     /** a link the text points at (OSC 8), or "" */
     link : string = "";
+    /** the number look_table gave this style (-1: not asked yet); a style never changes, so the number holds */
+    table_id : long = -1;
 
     private static empty : style? = null;
 

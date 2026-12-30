@@ -1,0 +1,618 @@
+mod terminal;
+
+import ( std.io )
+
+/** One line of an option_list: its words, an id of its own, whether it can be taken, and whether it is ticked. */
+class list_option {
+    words : string = "";
+    id : string = "";
+    is_disabled : bool = false;
+    is_separator : bool = false;
+    is_ticked : bool = false;
+
+    list_option(words: string) {
+        self->words = words;
+    }
+
+    /** an id to know the option by, whatever its words say */
+    def named(id: string) : self { self->id = id; return self; }
+    /** shown, but cannot be taken */
+    def disabled() : self { is_disabled = true; return self; }
+}
+
+/**
+ * A list of options to move through and pick from.
+ *
+ *     option_list {
+ *         option("Open"); option("Save").named("save"); separator(); option("Quit").disabled();
+ *     }.id("menu").when_selected { at, words -> run(words); };
+ *     option_list().options("red", "green", "blue");
+ *
+ * Up and down move the cursor (home, end, page up, page down too), Enter picks the option under it, a click picks
+ * the one clicked; typing a letter jumps to the next option that starts with it. The list scrolls by itself.
+ * It sends "option_list.highlighted" when the cursor moves and "option_list.selected" when an option is picked
+ * (`number` is the position, `text` the words).
+ */
+class option_list base widget {
+    items := new list<list_option>();
+    protected at : long = -1;
+    protected selected_actions := new list<(long, string)()>();
+    protected highlighted_actions := new list<(long, string)()>();
+
+    /** the option lists being filled by a block: option() and separator() add to the last one */
+    static filling := new list<option_list>();
+
+    init { kind("option_list"); focusable = true; }
+
+    /** adds an option */
+    def add(words: string) : list_option {
+        made := new list_option(words);
+        items.add(made);
+        if(at < 0 && !made.is_disabled) { at = items.size() - 1; }
+        relayout();
+        return made;
+    }
+
+    /** adds a line between options */
+    def add_separator() : self {
+        made := new list_option("");
+        made.is_separator = true;
+        made.is_disabled = true;
+        items.add(made);
+        relayout();
+        return self;
+    }
+
+    /** these options, in place of the ones it had */
+    def options(all: string...) : self {
+        clear();
+        foreach(one in all) { add(one); }
+        return self;
+    }
+
+    /** these options, in place of the ones it had */
+    def options(all: list<string>) : self {
+        clear();
+        foreach(one in all) { add(one); }
+        return self;
+    }
+
+    /** no options */
+    def clear() : self {
+        items.clear();
+        at = -1;
+        scroll_to(0, 0);
+        relayout();
+        return self;
+    }
+
+    def size() : long { return items.size(); }
+
+    /** takes the option at `position` out */
+    def remove_option(position: long) : self {
+        if(position < 0 || position >= items.size()) { return self; }
+        items.remove_at(position);
+        if(at >= items.size()) { at = items.size() - 1; }
+        relayout();
+        return self;
+    }
+
+    /** where the cursor is, or -1 */
+    def highlighted() : long { return at; }
+
+    /** the words under the cursor, or "" */
+    def highlighted_text() : string {
+        if(at < 0 || at >= items.size()) { return ""; }
+        return items.at(at).words;
+    }
+
+    /** the position of the option with the id `id`, or -1 */
+    def index_of(id: string) : long {
+        for(i : long = 0; i < items.size(); i++) { if(items.at(i).id == id) { return i; } }
+        return -1;
+    }
+
+    def when_selected(action: (long, string)()) : self { selected_actions.add(action); return self; }
+    def when_highlighted(action: (long, string)()) : self { highlighted_actions.add(action); return self; }
+
+    /** puts the cursor on the option at `position` (the nearest one that can be taken, going `step` when it cannot) */
+    def highlight(position: long) : self {
+        return move_to(position, 1);
+    }
+
+    protected def move_to(position: long, step: long) : self {
+        if(items.is_empty()) { return self; }
+        if(position < 0) { position = 0; step = 1; }
+        if(position >= items.size()) { position = items.size() - 1; step = -1; }
+        tries : long = 0;
+        while(items.at(position).is_disabled && tries < items.size()) {
+            position += step;
+            if(position < 0 || position >= items.size()) { return self; }
+            tries++;
+        }
+        if(items.at(position).is_disabled) { return self; }
+        if(position != at) {
+            at = position;
+            foreach(action in highlighted_actions) { action(at, items.at(at).words); }
+            post("highlighted", items.at(at).words, at);
+        }
+        keep_seen();
+        refresh();
+        return self;
+    }
+
+    protected def keep_seen() {
+        if(at < scroll_y) { scroll_to(scroll_x, at); }
+        else if(content_tall > 0 && at >= scroll_y + content_tall) { scroll_to(scroll_x, at - content_tall + 1); }
+    }
+
+    /** picks the option under the cursor */
+    def select() : self {
+        if(at < 0 || at >= items.size() || items.at(at).is_disabled) { return self; }
+        picked(at);
+        return self;
+    }
+
+    protected def picked(position: long) {
+        words := items.at(position).words;
+        foreach(action in selected_actions) { action(position, words); }
+        post("selected", words, position);
+    }
+
+    override def content_width() : long {
+        widest : long = 0;
+        foreach(one in items) {
+            size : long = markup.parse(one.words).cell_len() + gutter();
+            if(size > widest) { widest = size; }
+        }
+        return widest;
+    }
+
+    override def content_height(wide: long) : long {
+        return items.size();
+    }
+
+    /** the cells in front of the words (a selection list keeps its ticks there) */
+    protected lead : long = 0;
+
+    protected def gutter() : long { return lead; }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        cursor := style.of_background(colors.color("primary")).color(theme.text_on(colors.color("primary")));
+        if(!has_focus()) { cursor = style.of_background(colors.color("surface-lighten-3")); }
+        muted := style.of_color(colors.color("text-disabled"));
+        ticked := style.of_color(colors.color("success")).bold();
+        last : long = c.last_seen();
+        for(row : long = c.first_seen(); row <= last && row < items.size(); row++) {
+            one := items.at(row);
+            if(one.is_separator) { c.across(0, row, c.width, 9472, muted); continue; }
+            line := c;
+            if(row == at) { line = c.over(cursor); line.fill(0, row, c.width, 1, null); }
+            if(lead > 0) {
+                if(one.is_ticked) { line.text(0, row, "▐X▌", ticked); } else { line.text(0, row, "▐ ▌", muted); }
+            }
+            if(one.is_disabled) { line.text(lead, row, markup.plain(one.words), muted); }
+            else { line.line(lead, row, markup.parse(one.words).render_segments("")); }
+        }
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "up") { move_to(at - 1, -1); e.stop(); }
+        else if(e.key == "down") { move_to(at + 1, 1); e.stop(); }
+        else if(e.key == "home") { move_to(0, 1); e.stop(); }
+        else if(e.key == "end") { move_to(items.size() - 1, -1); e.stop(); }
+        else if(e.key == "pageup") { move_to(at - max_of(content_tall, 1), -1); e.stop(); }
+        else if(e.key == "pagedown") { move_to(at + max_of(content_tall, 1), 1); e.stop(); }
+        else if(e.key == "enter") { select(); e.stop(); }
+        else if(e.is_printable() && e.key != "space") {
+            // the next option that starts with the letter typed
+            typed := e.character.to_lower();
+            for(i : long = 1; i <= items.size(); i++) {
+                position : long = (max_of(at, 0) + i) % items.size();
+                one := items.at(position);
+                if(!one.is_disabled && io_strings.starts_with(markup.plain(one.words).to_lower(), typed)) { move_to(position, 1); break; }
+            }
+            e.stop();
+        }
+        else { base->on_key(e); }
+    }
+
+    protected static def max_of(a: long, b: long) : long { if(a > b) { return a; } return b; }
+
+    /** the option on line `row` of the widget's content room as the mouse sees it, or -1 */
+    protected def option_at(e: mouse_event) : long {
+        row : long = e.y - (content_y - y) + scroll_y;
+        if(row < 0 || row >= items.size()) { return -1; }
+        return row;
+    }
+
+    override def on_click(e: mouse_event) {
+        row : long = option_at(e);
+        if(row >= 0 && !items.at(row).is_disabled) {
+            move_to(row, 1);
+            picked(row);
+        }
+        e.stop();
+    }
+}
+
+/**
+ * A list of options of which any number can be ticked.
+ *
+ *     selection_list { option("Bold"); option("Italic"); option("Underline"); }.id("styles").tick(0);
+ *     app.one<selection_list>("styles").ticked()            // the positions of the ticked ones
+ *
+ * Space or Enter ticks and unticks the option under the cursor, a click the one clicked.
+ * It sends "selection_list.changed" (`number` is the position that changed).
+ */
+class selection_list base option_list {
+    protected changed_actions := new list<(long)()>();
+
+    init { kind("selection_list"); lead = 4; }
+
+    /** the positions of the ticked options */
+    def ticked() : list<long> {
+        made := new list<long>();
+        for(i : long = 0; i < items.size(); i++) { if(items.at(i).is_ticked) { made.add(i); } }
+        return made;
+    }
+
+    /** the words of the ticked options */
+    def ticked_text() : list<string> {
+        made := new list<string>();
+        foreach(one in items) { if(one.is_ticked) { made.add(one.words); } }
+        return made;
+    }
+
+    def is_ticked(position: long) : bool {
+        return position >= 0 && position < items.size() && items.at(position).is_ticked;
+    }
+
+    /** ticks the option at `position` */
+    def tick(position: long) : self { return tick(position, true); }
+
+    /** ticks or unticks the option at `position` */
+    def tick(position: long, on: bool) : self {
+        if(position < 0 || position >= items.size() || items.at(position).is_disabled) { return self; }
+        if(items.at(position).is_ticked == on) { return self; }
+        items.at(position).is_ticked = on;
+        foreach(action in changed_actions) { action(position); }
+        post("changed", items.at(position).words, position);
+        refresh();
+        return self;
+    }
+
+    /** every option ticked / none */
+    def tick_all() : self { for(i : long = 0; i < items.size(); i++) { tick(i, true); } return self; }
+    def tick_none() : self { for(i : long = 0; i < items.size(); i++) { tick(i, false); } return self; }
+
+    def when_changed(action: (long)()) : self { changed_actions.add(action); return self; }
+
+    override def on_key(e: key_event) {
+        if(e.key == "space" || e.key == "enter") {
+            if(at >= 0) { tick(at, !items.at(at).is_ticked); }
+            e.stop();
+            return;
+        }
+        base->on_key(e);
+    }
+
+    override def on_click(e: mouse_event) {
+        row : long = option_at(e);
+        if(row >= 0 && !items.at(row).is_disabled) {
+            move_to(row, 1);
+            tick(row, !items.at(row).is_ticked);
+        }
+        e.stop();
+    }
+}
+
+/** One entry of a list_view: any widgets. */
+class list_entry base container {
+    init { kind("list_item"); }
+}
+
+/**
+ * A list whose entries are widgets: a cursor moves over them and Enter picks one.
+ *
+ *     list_view {
+ *         list_item { label("[bold]Ada[/]"); label("mathematician").dim(); };
+ *         list_item { label("[bold]Alan[/]"); label("logician").dim(); };
+ *     }.id("people").when_selected { at -> open(at); };
+ *
+ * Up, down, home and end move the cursor; a click moves it and picks. The entry under the cursor has the class
+ * `cursor`. It sends "list_view.highlighted" and "list_view.selected" (`number` is the position).
+ */
+class list_view base widget {
+    protected at : long = 0;
+    protected selected_actions := new list<(long)()>();
+
+    init { kind("list_view"); focusable = true; }
+
+    /** where the cursor is */
+    def highlighted() : long { return at; }
+
+    /** the entry under the cursor, or null */
+    def highlighted_entry() : widget? {
+        if(at < 0 || at >= children.size()) { return null; }
+        return children.at(at);
+    }
+
+    def when_selected(action: (long)()) : self { selected_actions.add(action); return self; }
+
+    /** puts the cursor on the entry at `position` */
+    def highlight(position: long) : self {
+        if(children.is_empty()) { return self; }
+        if(position < 0) { position = 0; }
+        if(position >= children.size()) { position = children.size() - 1; }
+        changed : bool = position != at;
+        at = position;
+        mark();
+        if(changed) { post("highlighted", "", at); }
+        return self;
+    }
+
+    private def mark() {
+        for(i : long = 0; i < children.size(); i++) { children.at(i).set_class("cursor", i == at); }
+        if(at >= 0 && at < children.size() && mounted) { app.now().after(0) { -> show_cursor(); }; }
+    }
+
+    private def show_cursor() {
+        if(at >= 0 && at < children.size()) { children.at(at).scroll_visible(); }
+    }
+
+    override def on_mount() { mark(); }
+
+    /** picks the entry under the cursor */
+    def select() : self {
+        if(at < 0 || at >= children.size()) { return self; }
+        foreach(action in selected_actions) { action(at); }
+        post("selected", "", at);
+        return self;
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "up") { highlight(at - 1); e.stop(); }
+        else if(e.key == "down") { highlight(at + 1); e.stop(); }
+        else if(e.key == "home") { highlight(0); e.stop(); }
+        else if(e.key == "end") { highlight(children.size() - 1); e.stop(); }
+        else if(e.key == "enter") { select(); e.stop(); }
+        else { base->on_key(e); }
+    }
+
+    override def on_click(e: mouse_event) {
+        row : long = y + e.y;
+        for(i : long = 0; i < children.size(); i++) {
+            child := children.at(i);
+            if(row >= child.y && row < child.y + child.tall) {
+                highlight(i);
+                select();
+                break;
+            }
+        }
+        e.stop();
+    }
+}
+
+/** The options of a select, shown over the screen while it is open. */
+class select_options base option_list {
+    protected owner : select;
+
+    init { kind("select_options"); }
+
+    select_options(owner: select) {
+        self->owner = owner;
+    }
+
+    override def on_blur() {
+        owner.close();
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "escape" || e.key == "tab" || e.key == "shift+tab") { owner.close(); owner.focus(); e.stop(); return; }
+        base->on_key(e);
+    }
+}
+
+/**
+ * One value out of several, shown in one line: pressing it opens the list of choices.
+ *
+ *     select("Colour").options("Red", "Green", "Blue").id("colour").when_changed { at, words -> paint(words); };
+ *     select("Size") { option("Small"); option("Large"); }.choose(1);
+ *     app.one<select>("colour").value()                        // the words chosen, "" while none is
+ *
+ * Enter, Space, Down or a click open the list; in it Up and Down move, Enter takes, Escape leaves.
+ * It sends "select.changed" (`number` is the position, `text` the words).
+ */
+class select base widget {
+    protected prompt : string = "Select";
+    protected choices := new list<string>();
+    protected taken : long = -1;
+    protected open_list : select_options? = null;
+    protected changed_actions := new list<(long, string)()>();
+
+    init { kind("select"); focusable = true; }
+
+    select() { }
+
+    select(prompt: string) {
+        self->prompt = prompt;
+    }
+
+    /** the choices */
+    def options(all: string...) : self {
+        choices.clear();
+        foreach(one in all) { choices.add(one); }
+        taken = -1;
+        relayout();
+        return self;
+    }
+
+    def options(all: list<string>) : self {
+        choices.clear();
+        choices.add_all(all);
+        taken = -1;
+        relayout();
+        return self;
+    }
+
+    /** the position chosen, or -1 */
+    def chosen() : long { return taken; }
+
+    /** the words chosen, or "" */
+    def value() : string {
+        if(taken < 0 || taken >= choices.size()) { return ""; }
+        return choices.at(taken);
+    }
+
+    /** takes the choice at `position` (-1: none) */
+    def choose(position: long) : self {
+        if(position < -1 || position >= choices.size() || position == taken) { return self; }
+        taken = position;
+        foreach(action in changed_actions) { action(taken, value()); }
+        post("changed", value(), taken);
+        refresh();
+        return self;
+    }
+
+    /** takes the choice that says `words` */
+    def choose(words: string) : self {
+        return choose(choices.index_of(words));
+    }
+
+    def when_changed(action: (long, string)()) : self { changed_actions.add(action); return self; }
+
+    def is_open() : bool { return open_list != null; }
+
+    /** shows the choices under the select */
+    def open() : self {
+        if(open_list != null || !mounted || choices.is_empty()) { return self; }
+        on := screen();
+        if(on == null) { return self; }
+        made := new select_options(self);
+        made.options(choices);
+        if(taken >= 0) { made.highlight(taken); }
+        made.when_selected { position, words ->
+            choose(position);
+            close();
+            focus();
+        };
+        lines_tall : long = choices.size() + 2;
+        room_below : long = on!!.tall - (y + self->tall);
+        top : long = y + self->tall;
+        if(lines_tall > room_below && y > room_below) {
+            if(lines_tall > y) { lines_tall = y; }
+            top = y - lines_tall;
+        } else if(lines_tall > room_below) { lines_tall = room_below; }
+        made.prop("layer", "overlay").prop("offset", "" + x + " " + top).prop("width", "" + wide).prop("height", "" + lines_tall);
+        open_list = made;
+        add_class("open");
+        on!!.mount(made);
+        made.focus();
+        return self;
+    }
+
+    /** takes the list of choices away */
+    def close() : self {
+        if(open_list == null) { return self; }
+        gone := open_list!!;
+        open_list = null;
+        remove_class("open");
+        gone.remove();
+        return self;
+    }
+
+    override def on_unmount() {
+        close();
+    }
+
+    override def content_width() : long {
+        widest : long = cells.cell_len(prompt);
+        foreach(one in choices) {
+            size : long = markup.parse(one).cell_len();
+            if(size > widest) { widest = size; }
+        }
+        return widest + 3;
+    }
+
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        if(taken < 0) { c.text(0, 0, prompt, style.of_color(colors.color("text-muted"))); }
+        else { c.line(0, 0, markup.parse(choices.at(taken)).render_segments("")); }
+        arrow := "▼";
+        if(open_list != null) { arrow = "▲"; }
+        c.text(c.width - 1, 0, arrow, null);
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "enter" || e.key == "space" || e.key == "down" || e.key == "up") { open(); e.stop(); return; }
+        base->on_key(e);
+    }
+
+    override def on_click(e: mouse_event) {
+        if(open_list != null) { close(); } else { open(); }
+        e.stop();
+    }
+}
+
+// ==================================================================== the words
+
+private def filling_list<t base option_list>(made: t, block: ()()) : t {
+    option_list.filling.add(made);
+    try { block(); } finally { option_list.filling.pop_last(); }
+    return add<t>(made);
+}
+
+/** a list of options; fill it with options(...) or add(...) */
+@suppress("W1001")
+def option_list() : option_list { return add<option_list>(new option_list()); }
+/** a list of the options the block names with option("...") and separator() */
+@suppress("W1001")
+def option_list(block: ()()) : option_list { return filling_list<option_list>(new option_list(), block); }
+/** a list of options of which any number can be ticked */
+@suppress("W1001")
+def selection_list(block: ()()) : selection_list { return filling_list<selection_list>(new selection_list(), block); }
+/** an option of the list being filled */
+def option(words: string) : list_option {
+    if(option_list.filling.is_empty()) { throw new illegal_state_exception("option(...) belongs inside the block of an option_list, a selection_list or a select"); }
+    return option_list.filling.last().add(words);
+}
+/** a line between the options of the list being filled */
+def separator() {
+    if(option_list.filling.is_not_empty()) { option_list.filling.last().add_separator(); }
+}
+
+/** a list whose entries are widgets: list_view { list_item { ... }; } */
+@suppress("W1001")
+def list_view(block: ()()) : list_view {
+    made := new list_view();
+    widget.composing.add(made);
+    try { block(); } finally { widget.composing.pop_last(); }
+    return add<list_view>(made);
+}
+/** one entry of a list_view, made of the widgets of the block */
+def list_item(block: ()()) : list_entry {
+    made := new list_entry();
+    widget.composing.add(made);
+    try { block(); } finally { widget.composing.pop_last(); }
+    return add<list_entry>(made);
+}
+
+/** one value out of several in one line; `prompt` shows while nothing is chosen. Give the choices with options(...). */
+@suppress("W1001")
+def select(prompt: string) : select { return add<select>(new select(prompt)); }
+/** a select with the choices the block names with option("...") */
+@suppress("W1001")
+def select(prompt: string, block: ()()) : select {
+    made := new select(prompt);
+    gathered := new option_list();
+    option_list.filling.add(gathered);
+    try { block(); } finally { option_list.filling.pop_last(); }
+    words := new list<string>();
+    foreach(one in gathered.items) { if(!one.is_separator) { words.add(one.words); } }
+    made.options(words);
+    return add<select>(made);
+}

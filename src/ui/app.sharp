@@ -1,0 +1,1025 @@
+mod terminal;
+
+import ( std.io, std.io.console )
+
+/** Something to run later or again and again, on the app's own thread: what after() and every() give back. */
+class timer {
+    protected due : long = 0;
+    protected gap : long = 0;
+    protected action : ()();
+    protected stopped : bool = false;
+    protected paused : bool = false;
+
+    protected timer(due: long, gap: long, action: ()()) {
+        self->due = due;
+        self->gap = gap;
+        self->action = action;
+    }
+
+    /** never runs again */
+    def stop() { stopped = true; }
+    /** does not run until resume() */
+    def pause() { paused = true; }
+    def resume() { paused = false; }
+    def is_stopped() : bool { return stopped; }
+}
+
+/** One screen of an app's stack and what was focused on it. A screen is a widget that fills the terminal. */
+class screen base widget {
+    /** true: the screen under this one stays visible, dimmed (a dialog) */
+    is_modal : bool = false;
+    protected last_focus : widget? = null;
+    protected on_result : (object?)()? = null;
+
+    init { kind("screen"); }
+
+    /** leaves this screen: the one under it comes back */
+    def dismiss() {
+        dismiss(null);
+    }
+
+    /** leaves this screen and hands `result` to whoever pushed it with a block */
+    def dismiss(result: object?) {
+        if(!mounted) { return; }
+        app.now().pop_screen(self, result);
+    }
+}
+
+/** The first screen of an app: what the app's compose() builds. */
+class app_screen base screen {
+    protected owner : app;
+
+    app_screen(owner: app) {
+        self->owner = owner;
+    }
+
+    override def compose() {
+        // (composed again when a state it read changes: the bindings it made are made anew)
+        owner.bindings.clear();
+        owner.compose();
+    }
+}
+
+/**
+ * What an app class may say about itself; class app has an answer for each, and an app gives its own with
+ * `override def`.
+ */
+class app_ways {
+    /** builds the first screen: the widget words called here become its widgets */
+    def compose();
+    /** the app's style sheet (class stylesheet says how it reads) */
+    def css() : string;
+    /** the app is on the screen */
+    def on_mount();
+    /** a key nothing else wanted */
+    def on_key(e: key_event);
+    /** a message no widget stopped */
+    def on_message(m: message);
+    /** the terminal has a new size */
+    def on_resize();
+}
+
+/**
+ * A program that owns the terminal: it shows widgets, takes keys and the mouse, and draws again what changed.
+ *
+ *     import ( terminal )
+ *
+ *     class counter base app {
+ *         count := state(0);
+ *
+ *         override def compose() {
+ *             header("Counter");
+ *             label { "count: " + count.value }.id("total");
+ *             horizontal {
+ *                 button("-") { count.value -= 1; };
+ *                 button("+") { count.value += 1; }.primary();
+ *             };
+ *             footer();
+ *             bind("q", "Quit") { quit(); };
+ *         }
+ *     }
+ *
+ *     def main() { new counter().run(); }
+ *
+ * compose() builds the first screen with the widget words; css() gives a style sheet; bind() ties keys to actions
+ * (a footer lists them). run() takes the terminal over and comes back when quit() is called (or Ctrl+C, Ctrl+Q).
+ *
+ * MORE SCREENS: push(a_screen) shows a screen over the current one, pop() takes it away; a screen with
+ * is_modal = true leaves the one under it visible (a dialog). TIME: after(seconds) { } and every(seconds) { } run on
+ * the app's thread. BACKGROUND WORK is the standard library's (launch { }, task.run { }): from there, change what
+ * the screen shows inside on_main { }. THE LOOK: theme("nord") picks the colours (class theme).
+ * TESTING: class pilot runs an app without a terminal.
+ *
+ * Textual's analogue is App.
+ */
+class app base app_ways {
+    /** the words a header shows */
+    title : string = "";
+    subtitle : string = "";
+    /** the widget that has the keyboard, or null */
+    focused : widget? = null;
+    bindings := new list<binding>();
+
+    private static running : app? = null;
+
+    private screens := new list<screen>();
+    private built_in : stylesheet? = null;
+    private own : stylesheet = new stylesheet();
+    private palette : theme = theme.named("dark");
+    private device : driver? = null;
+    private reader := new key_reader();
+    private shown : frame? = null;
+    // what is on the terminal: `shown`, with the selection laid over it while there is one
+    private shown_marked : frame? = null;
+    private wide : long = 80;
+    private tall : long = 24;
+
+    private alive : bool = false;
+    private palette_on : bool = true;
+    private css_files := new list<string>();
+    private css_stamps := new list<long>();
+    private css_extra := new list<string>();
+    private css_watch : timer? = null;
+    private style_asked : bool = true;
+    private style_all : bool = true;
+    private layout_asked : bool = true;
+    private paint_asked : bool = true;
+    private timers := new list<timer>();
+    private waiting := new list<()()>();
+    private guard : object = new _object_();
+    private to_recompose := new list<widget>();
+    private hover : widget? = null;
+    private pressed : widget? = null;
+    private captured : widget? = null;
+    private dragging_bar : widget? = null;
+    private dragging_down : bool = true;
+    private last_click_time : long = 0;
+    private last_click_on : widget? = null;
+    private click_count : long = 0;
+    private kept_result : object? = null;
+    private press_x : long = 0;
+    private press_y : long = 0;
+    private selecting : bool = false;
+    private select_from_x : long = 0;
+    private select_from_y : long = 0;
+    private select_to_x : long = 0;
+    private select_to_y : long = 0;
+    private busy_count : long = 0;
+    private busy_timer : timer? = null;
+    protected message_actions := new list<message_hook>();
+
+    /** the app that is running (or being tested); throws illegal_state_exception when there is none */
+    static def now() : app {
+        if(running == null) { throw new illegal_state_exception("no app is running: widgets work inside app.run() or a pilot"); }
+        return running!!;
+    }
+
+    /** is an app running? */
+    static def is_running() : bool {
+        return running != null;
+    }
+
+    // ------------------------------------------------------------------------------------------ the answers of a plain app
+
+    override def compose() { }
+    override def css() : string { return ""; }
+    override def on_mount() { }
+    override def on_key(e: key_event) { }
+    override def on_message(m: message) { }
+    override def on_resize() { }
+
+    // ------------------------------------------------------------------------------------------ settings
+
+    /** the colours: one of theme.names() */
+    def theme(name: string) : self {
+        palette = terminal#theme.named(name);
+        style_asked = true;
+        style_all = true;
+        return self;
+    }
+
+    /** the theme in use */
+    def colors() : theme {
+        return palette;
+    }
+
+    /** more style rules, after the ones css() gave */
+    def add_css(rules: string) : self {
+        css_extra.add(rules);
+        own.add(rules);
+        style_asked = true;
+        style_all = true;
+        return self;
+    }
+
+    /** the rules of a style sheet file, after the ones css() gave (in a file, a theme colour may be written $primary) */
+    def css_file(path: string) : self {
+        css_files.add(path);
+        css_stamps.add(new file(path).last_modified());
+        own.add(new file(path).read_text());
+        style_asked = true;
+        style_all = true;
+        return self;
+    }
+
+    /** looks at the style sheet files twice a second and reads them again when they were saved: the look changes while the app runs */
+    def watch_css() : self {
+        if(css_watch == null) { css_watch = every(0.5) { -> reload_changed_css(); }; }
+        return self;
+    }
+
+    private def reload_changed_css() {
+        changed : bool = false;
+        for(i : long = 0; i < css_files.size(); i++) {
+            stamp : long = new file(css_files.at(i)).last_modified();
+            if(stamp != css_stamps.at(i)) { css_stamps.put(i, stamp); changed = true; }
+        }
+        if(changed) { reload_css(); }
+    }
+
+    /** reads every style sheet again: css(), the files, and what add_css() was given */
+    def reload_css() : self {
+        again := new stylesheet();
+        try {
+            written := css();
+            if(written.size() > 0) { again.add(written); }
+            foreach(path in css_files) { again.add(new file(path).read_text()); }
+            foreach(rules in css_extra) { again.add(rules); }
+        } catch(e: exception) {
+            notify("style sheet: " + e.get_message(), "error", 6);
+            return self;
+        }
+        own = again;
+        style_asked = true;
+        style_all = true;
+        layout_asked = true;
+        paint_asked = true;
+        return self;
+    }
+
+    /** Ctrl+P does not open the command palette */
+    def no_palette() : self {
+        palette_on = false;
+        return self;
+    }
+
+    def built_in_styles() : stylesheet {
+        if(built_in == null) {
+            built_in = new stylesheet();
+            built_in!!.add(default_styles.rules());
+        }
+        return built_in!!;
+    }
+
+    def own_styles() : stylesheet {
+        return own;
+    }
+
+    /** `keys` ("q", "ctrl+s", "up,k") run `action` wherever the focus is; a footer shows `description` */
+    def bind(keys: string, description: string, action: ()()) : binding {
+        made := new binding(keys, description, action);
+        bindings.add(made);
+        paint_asked = true;
+        return made;
+    }
+
+    /** runs `action` for the messages called `name` ("button.pressed"); with a selector only for the senders it picks */
+    def on(name: string, selector: string, action: (message)()) : self {
+        message_actions.add(new message_hook(name, selector, action));
+        return self;
+    }
+
+    def on(name: string, action: (message)()) : self {
+        return on(name, "", action);
+    }
+
+    // ------------------------------------------------------------------------------------------ screens
+
+    /** the screen on top */
+    def screen() : screen {
+        return screens.last();
+    }
+
+    /**
+     * the widget with the id `id`, or null: looked for on the top screen first, then on the screens under it, so a
+     * timer or background work still reaches its widgets while a dialog is open
+     */
+    def find(id: string) : widget? {
+        for(i : long = screens.size() - 1; i >= 0; i--) {
+            found := screens.at(i).find(id);
+            if(found != null) { return found; }
+        }
+        return null;
+    }
+
+    /** the widget with the id `id` (found as find does) as a `t`; throws no_such_element_exception when there is none */
+    def one<t>(id: string) : t {
+        found := find(id);
+        if(found == null) { throw new no_such_element_exception("there is no widget with the id \"" + id + "\""); }
+        return found!! as t;
+    }
+
+    /** every widget on the top screen that `selector` picks */
+    def query(selector: string) : list<widget> {
+        return screen().query(selector);
+    }
+
+    /** shows `next` over the current screen */
+    def push(next: screen) : self {
+        if(screens.is_not_empty()) { screens.last().last_focus = focused; }
+        focused = null;
+        screens.add(next);
+        if(alive) {
+            next.attach();
+            everything_again();
+            focus_first();
+        }
+        return self;
+    }
+
+    /** shows `next` over the current screen; `done` gets what the screen hands to dismiss(result) */
+    def push(next: screen, done: (object?)()) : self {
+        next.on_result = done;
+        return push(next);
+    }
+
+    /** takes the top screen away (not the first one) */
+    def pop() : self {
+        if(screens.size() > 1) { pop_screen(screens.last(), null); }
+        return self;
+    }
+
+    protected def pop_screen(leaving: screen, result: object?) {
+        if(screens.size() <= 1 || !screens.contains(leaving)) { return; }
+        leaving.detach();
+        screens.remove(leaving);
+        focused = null;
+        hover = null;
+        pressed = null;
+        captured = null;
+        back := screens.last();
+        if(back.last_focus != null && back.last_focus!!.mounted) { focus(back.last_focus!!); }
+        everything_again();
+        if(leaving.on_result != null) { leaving.on_result!!(result); }
+    }
+
+    /** `next` in place of the top screen */
+    def switch_to(next: screen) : self {
+        if(screens.size() > 1) {
+            leaving := screens.last();
+            leaving.detach();
+            screens.remove(leaving);
+            focused = null;
+        }
+        return push(next);
+    }
+
+    // ------------------------------------------------------------------------------------------ asking for work
+
+    def wants_paint() { paint_asked = true; }
+    def wants_layout() { layout_asked = true; paint_asked = true; }
+    def wants_style() { style_asked = true; layout_asked = true; paint_asked = true; }
+    def wants_recompose(w: widget) { if(!to_recompose.contains(w)) { to_recompose.add(w); } paint_asked = true; }
+    def tree_changed() { style_asked = true; layout_asked = true; paint_asked = true; }
+
+    private def everything_again() {
+        style_asked = true;
+        style_all = true;
+        layout_asked = true;
+        paint_asked = true;
+        shown = null;
+        shown_marked = null;
+    }
+
+    /** a widget is leaving the tree: nothing may keep pointing at it */
+    protected def forget(w: widget) {
+        if(focused != null && focused!! == w) { focused = null; }
+        if(hover != null && hover!! == w) { hover = null; }
+        if(pressed != null && pressed!! == w) { pressed = null; }
+        if(captured != null && captured!! == w) { captured = null; }
+        if(dragging_bar != null && dragging_bar!! == w) { dragging_bar = null; }
+        to_recompose.remove(w);
+    }
+
+    // ------------------------------------------------------------------------------------------ time and other threads
+
+    private static def now_ms() : long {
+        return nano_time() / 1000000;
+    }
+
+    /** runs `action` once, `seconds` from now, on the app's thread */
+    def after(seconds: double, action: ()()) : timer {
+        wait : long = seconds * 1000;
+        made := new timer(now_ms() + wait, 0, action);
+        timers.add(made);
+        return made;
+    }
+
+    /** runs `action` every `seconds`, on the app's thread, until the timer is stopped */
+    def every(seconds: double, action: ()()) : timer {
+        wait : long = seconds * 1000;
+        if(wait < 1) { wait = 1; }
+        made := new timer(now_ms() + wait, wait, action);
+        timers.add(made);
+        return made;
+    }
+
+    /** hands `action` over to the app's thread; any thread may call this (background work uses it to change the screen) */
+    def on_main(action: ()()) {
+        lock(guard) { waiting.add(action); }
+    }
+
+    private def run_waiting() {
+        ready : list<()()>? = null;
+        lock(guard) {
+            if(waiting.is_not_empty()) {
+                ready = waiting;
+                waiting = new list<()()>();
+            }
+        }
+        if(ready != null) {
+            foreach(action in ready!!) { action(); }
+        }
+    }
+
+    private def run_timers() {
+        if(timers.is_empty()) { return; }
+        time : long = now_ms();
+        foreach(t in timers) {
+            if(t.stopped || t.paused || t.due > time) { continue; }
+            if(t.gap > 0) {
+                t.due += t.gap;
+                if(t.due <= time) { t.due = time + t.gap; }
+            } else { t.stopped = true; }
+            t.action();
+        }
+        timers.remove_all { it.stopped };
+    }
+
+    /** milliseconds until the next timer is due (at most `most`) */
+    private def next_due(most: long) : long {
+        time : long = now_ms();
+        wait : long = most;
+        foreach(t in timers) {
+            if(t.stopped || t.paused) { continue; }
+            left : long = t.due - time;
+            if(left < wait) { wait = left; }
+        }
+        if(wait < 0) { wait = 0; }
+        return wait;
+    }
+
+    // ------------------------------------------------------------------------------------------ running
+
+    /** takes the terminal over and runs until quit(); the terminal is given back however the app ends */
+    def run() {
+        run(new console_driver());
+    }
+
+    /** runs on `on` (a terminal of another kind) */
+    def run(on: driver) {
+        start(on);
+        try {
+            while(alive) { turn(50); }
+        } finally {
+            finish();
+        }
+    }
+
+    /** ends the app: run() returns */
+    def quit() {
+        alive = false;
+    }
+
+    /** ends the app and keeps `value` for whoever called run() to read with result() */
+    def quit(value: object?) {
+        kept_result = value;
+        alive = false;
+    }
+
+    /** what quit(value) kept */
+    def result() : object? {
+        return kept_result;
+    }
+
+    /** a widget started or stopped showing that it is busy: what moves in it needs drawing again and again */
+    def loading_changed(on: bool) {
+        if(on) { busy_count++; } else if(busy_count > 0) { busy_count--; }
+        if(busy_count > 0 && busy_timer == null) { busy_timer = every(0.08) { -> paint_asked = true; }; }
+        else if(busy_count == 0 && busy_timer != null) { busy_timer!!.stop(); busy_timer = null; }
+        paint_asked = true;
+    }
+
+    /** is text selected on the screen (by dragging the mouse)? */
+    def has_selection() : bool {
+        return selecting && (select_from_x != select_to_x || select_from_y != select_to_y);
+    }
+
+    /** the text selected on the screen: whole lines between the first and the last cell, joined by line ends */
+    def selected_text() : string {
+        if(!has_selection() || shown == null) { return ""; }
+        on := shown!!;
+        from_x : long = select_from_x; from_y : long = select_from_y;
+        to_x : long = select_to_x; to_y : long = select_to_y;
+        if(to_y < from_y || (to_y == from_y && to_x < from_x)) { from_x = select_to_x; from_y = select_to_y; to_x = select_from_x; to_y = select_from_y; }
+        lines := new list<string>();
+        for(row : long = from_y; row <= to_y; row++) {
+            left : long = 0;
+            right : long = on.width;
+            if(row == from_y) { left = from_x; }
+            if(row == to_y) { right = to_x + 1; }
+            lines.add(on.row_text(row, left, right).trim_end());
+        }
+        return io_strings.join(lines, "\n");
+    }
+
+    /** nothing is selected any more */
+    def clear_selection() {
+        if(selecting) { selecting = false; paint_asked = true; }
+    }
+
+    private def paint_selection(into: terminal#frame) {
+        if(!has_selection()) { return; }
+        from_x : long = select_from_x; from_y : long = select_from_y;
+        to_x : long = select_to_x; to_y : long = select_to_y;
+        if(to_y < from_y || (to_y == from_y && to_x < from_x)) { from_x = select_to_x; from_y = select_to_y; to_x = select_from_x; to_y = select_from_y; }
+        room := new canvas(into);
+        chosen := style.of_background(palette.color("selection"));
+        for(row : long = from_y; row <= to_y; row++) {
+            left : long = 0;
+            right : long = wide;
+            if(row == from_y) { left = from_x; }
+            if(row == to_y) { right = to_x + 1; }
+            room.tint(left, row, right - left, 1, chosen);
+        }
+    }
+
+    /** rings the terminal's bell */
+    def bell() {
+        write_out(io_strings.from_char(7));
+    }
+
+    /** writes `sequence` straight to the terminal (an escape sequence the app has no word for) */
+    def write_out(sequence: string) {
+        if(device != null) { device!!.write(sequence); }
+    }
+
+    /** makes the app the running one and builds its first screen; a pilot calls this instead of run() */
+    def start(on: driver) {
+        running = self;
+        device = on;
+        alive = true;
+        on.start();
+        wide = on.width();
+        tall = on.height();
+        if(wide <= 0) { wide = 80; }
+        if(tall <= 0) { tall = 24; }
+        written := css();
+        if(written.size() > 0) { own.add(written); }
+        first := new app_screen(self);
+        screens.clear();
+        screens.add(first);
+        first.attach();
+        everything_again();
+        focus_first();
+        on_mount();
+        draw();
+    }
+
+    /** gives the terminal back; a pilot calls this at its end */
+    def finish() {
+        alive = false;
+        foreach(s in screens) { s.detach(); }
+        if(device != null) { device!!.stop(); }
+        if(running != null && running!! == self) { running = null; }
+    }
+
+    /**
+     * One turn of the loop: waits up to `wait` milliseconds for the terminal, hands out what came, runs what was
+     * handed over from other threads and the timers that are due, and draws what changed.
+     */
+    def turn(wait: long) {
+        d := device!!;
+        bytes := d.read(next_due(wait));
+        events : list<event> = reader.feed(bytes);
+        if(bytes.size() == 0 && reader.is_waiting()) { events = reader.flush(); }
+        foreach(e in events) { handle(e); }
+        settle();
+    }
+
+    /** everything that is waiting is done and the screen is drawn: timers that are due, work handed over, recomposing */
+    def settle() {
+        if(device == null) { return; }
+        d := device!!;
+        if(d.width() > 0 && (d.width() != wide || d.height() != tall)) {
+            wide = d.width();
+            tall = d.height();
+            everything_again();
+            on_resize();
+        }
+        run_waiting();
+        run_timers();
+        if(to_recompose.is_not_empty()) {
+            again := to_recompose;
+            to_recompose = new list<widget>();
+            foreach(w in again) { if(w.mounted) { w.recompose(); } }
+        }
+        draw();
+    }
+
+    /** hands one event out, as if the terminal had sent it */
+    def handle(e: event) {
+        if(e is key_event) { key_pressed(e as key_event); }
+        else if(e is mouse_event) { mouse_did(e as mouse_event); }
+        else if(e is paste_event) { pasted(e as paste_event); }
+    }
+
+    /** the screen as it is shown now */
+    def frame() : frame {
+        draw();
+        if(has_selection() && shown_marked != null) { return shown_marked!!; }
+        return shown!!;
+    }
+
+    def width() : long { return wide; }
+    def height() : long { return tall; }
+
+    private def draw() {
+        if(!style_asked && !layout_asked && !paint_asked && shown != null) { return; }
+        // styles and layout until nothing asks for more (a layout may scroll, a resize may ask for a layout)
+        for(round : long = 0; round < 4; round++) {
+            if(!style_asked && !layout_asked) { break; }
+            if(style_asked) {
+                all : bool = style_all;
+                style_asked = false;
+                style_all = false;
+                back := palette.color("background");
+                text := palette.color("foreground");
+                foreach(s in screens) { styler.restyle(s, self, back, text, all); }
+                layout_asked = true;
+            }
+            layout_asked = false;
+            layout_engine.view_wide = wide;
+            layout_engine.view_tall = tall;
+            foreach(s in screens) {
+                s.x = 0;
+                s.y = 0;
+                s.wide = wide;
+                s.tall = tall;
+                layout_engine.arrange(s);
+            }
+        }
+        paint_asked = false;
+        next := new terminal#frame(wide, tall);
+        room := new canvas(next);
+        // the top screen, and under a dialog the screens it leaves visible
+        from : long = screens.size() - 1;
+        while(from > 0 && screens.at(from).is_modal) { from--; }
+        for(i : long = from; i < screens.size(); i++) {
+            s := screens.at(i);
+            if(i > from && s.is_modal) { room.tint(0, 0, wide, tall, style.of().dim()); }
+            painter.paint(s, room);
+        }
+        if(device != null) {
+            // (the selection is laid over a copy: the frame that is read back stays what the widgets drew)
+            if(has_selection()) {
+                marked := next.copy();
+                paint_selection(marked);
+                changes := marked.changes(shown_marked);
+                if(changes.size() > 0) {
+                    esc := io_strings.from_char(27);
+                    device!!.write(esc + "[?2026h" + changes + esc + "[?2026l");
+                }
+                shown_marked = marked;
+                shown = next;
+                return;
+            }
+        }
+        if(device != null) {
+            changes := next.changes(shown_marked);
+            if(changes.size() > 0) {
+                esc := io_strings.from_char(27);
+                device!!.write(esc + "[?2026h" + changes + esc + "[?2026l");
+            }
+        }
+        shown = next;
+        shown_marked = next;
+    }
+
+    // ------------------------------------------------------------------------------------------ the focus
+
+    /** the widgets of the top screen that may have the keyboard, in the order Tab visits them */
+    def focus_order() : list<widget> {
+        all := new list<widget>();
+        screen().walk(all);
+        made := new list<widget>();
+        foreach(w in all) {
+            if(w.focusable && w.look.display && w.look.visible && !w.disabled() && is_displayed(w)) { made.add(w); }
+        }
+        return made;
+    }
+
+    private static def is_displayed(w: widget) : bool {
+        at : widget? = w.parent;
+        while(at != null) {
+            if(!at!!.look.display) { return false; }
+            at = at!!.parent;
+        }
+        return true;
+    }
+
+    /** gives the keyboard to `w` (null: to nobody) */
+    def focus(w: widget?) {
+        if(w == null && focused == null) { return; }
+        if(w != null && focused != null && w!! == focused!!) { return; }
+        before := focused;
+        focused = w;
+        if(before != null) {
+            restyle_chain(before!!);
+            before!!.on_blur();
+        }
+        if(w != null) {
+            restyle_chain(w!!);
+            // (the styles first: a look may change the size, and the scroll must see the new places)
+            draw_quietly();
+            w!!.scroll_visible();
+            w!!.on_focus();
+        }
+        paint_asked = true;
+    }
+
+    private def draw_quietly() {
+        if(!alive) { return; }
+        kept := device;
+        before := shown;
+        before_marked := shown_marked;
+        device = null;
+        draw();
+        device = kept;
+        shown = before;
+        shown_marked = before_marked;
+        paint_asked = true;
+    }
+
+    private def restyle_chain(w: widget) {
+        w.restyle_tree();
+        at : widget? = w.parent;
+        while(at != null) {
+            at!!.restyle();
+            at = at!!.parent;
+        }
+    }
+
+    private def focus_first() {
+        if(focused != null) { return; }
+        order := focus_order();
+        if(order.is_not_empty()) { focus(order.first()); }
+    }
+
+    /** the keyboard goes to the next widget that may have it (after the last one, the first) */
+    def focus_next() {
+        order := focus_order();
+        if(order.is_empty()) { return; }
+        at : long = -1;
+        if(focused != null) { at = order.index_of(focused!!); }
+        focus(order.at((at + 1) % order.size()));
+    }
+
+    def focus_previous() {
+        order := focus_order();
+        if(order.is_empty()) { return; }
+        at : long = 0;
+        if(focused != null) { at = order.index_of(focused!!); }
+        if(at < 0) { at = 0; }
+        focus(order.at((at + order.size() - 1) % order.size()));
+    }
+
+    // ------------------------------------------------------------------------------------------ keys
+
+    /** the bindings that count now, the nearest to the focus first: of the focused widget, of the widgets around it, of the app */
+    def active_bindings() : list<binding> {
+        made := new list<binding>();
+        at : widget? = focused;
+        if(at == null && screens.is_not_empty()) { at = screens.last(); }
+        while(at != null) {
+            made.add_all(at!!.bindings);
+            at = at!!.parent;
+        }
+        made.add_all(bindings);
+        return made;
+    }
+
+    private def key_pressed(e: key_event) {
+        pointer_moved(null, 0, 0);
+        if(has_selection()) {
+            if(e.key == "ctrl+c") { copy(selected_text()); clear_selection(); return; }
+            clear_selection();
+        }
+        active := active_bindings();
+        foreach(b in active) {
+            if(b.first && b.has(e.key)) { b.action(); return; }
+        }
+        at : widget? = focused;
+        if(at == null && screens.is_not_empty()) { at = screens.last(); }
+        while(at != null && !e.handled) {
+            w := at!!;
+            if(!w.disabled()) {
+                w.on_key(e);
+                if(!e.handled) {
+                    foreach(b in w.bindings) {
+                        if(b.has(e.key)) { b.action(); e.stop(); break; }
+                    }
+                }
+            }
+            at = w.parent;
+        }
+        if(e.handled) { return; }
+        foreach(b in bindings) {
+            if(b.has(e.key)) { b.action(); return; }
+        }
+        on_key(e);
+        if(e.handled) { return; }
+        if(e.key == "tab") { focus_next(); }
+        else if(e.key == "shift+tab") { focus_previous(); }
+        else if(e.key == "ctrl+c" || e.key == "ctrl+q") { quit(); }
+        else if(e.key == "ctrl+p" && palette_on) { open_palette(); }
+    }
+
+    private def pasted(e: paste_event) {
+        at : widget? = focused;
+        while(at != null && !e.handled) {
+            at!!.on_paste(e);
+            at = at!!.parent;
+        }
+    }
+
+    protected def message_arrived(m: message) {
+        foreach(hook in message_actions) {
+            if(hook.wants(m)) { hook.action(m); }
+        }
+        if(!m.handled) { on_message(m); }
+    }
+
+    // ------------------------------------------------------------------------------------------ the mouse
+
+    /** the widget at a cell of the top screen (the one drawn last there), or null */
+    def widget_at(column: long, row: long) : widget? {
+        if(screens.is_empty()) { return null; }
+        return hit(screens.last(), column, row, 0, 0, wide, tall);
+    }
+
+    private def hit(w: widget, column: long, row: long, left: long, top: long, right: long, bottom: long) : widget? {
+        if(!w.look.display || !w.look.visible) { return null; }
+        if(column < w.x || column >= w.x + w.wide || row < w.y || row >= w.y + w.tall) { return null; }
+        if(column < left || column >= right || row < top || row >= bottom) { return null; }
+        // the children may only be hit inside the content room
+        inner_left : long = max_of(left, w.content_x);
+        inner_top : long = max_of(top, w.content_y);
+        inner_right : long = min_of(right, w.content_x + w.content_wide);
+        inner_bottom : long = min_of(bottom, w.content_y + w.content_tall);
+        found : widget? = null;
+        // the last painted lies on top: later layers first, and within them the later children
+        for(pass : long = 0; pass < 2 && found == null; pass++) {
+            for(i : long = w.children.size() - 1; i >= 0 && found == null; i--) {
+                child := w.children.at(i);
+                layered : bool = child.look.layer.size() > 0;
+                if(layered != (pass == 0)) { continue; }
+                found = hit(child, column, row, inner_left, inner_top, inner_right, inner_bottom);
+            }
+        }
+        if(found != null) { return found; }
+        if(w.click_through) { return null; }
+        return w;
+    }
+
+    private static def max_of(a: long, b: long) : long { if(a > b) { return a; } return b; }
+    private static def min_of(a: long, b: long) : long { if(a < b) { return a; } return b; }
+
+    private def set_hover(target: widget?) {
+        if(target == null && hover == null) { return; }
+        if(target != null && hover != null && target!! == hover!!) { return; }
+        // the widgets around the one under the pointer count as hovered too
+        on := new list<widget>();
+        at : widget? = target;
+        while(at != null) { on.add(at!!); at = at!!.parent; }
+        at = hover;
+        while(at != null) {
+            if(!on.contains(at!!)) { at!!.set_hovered(false); }
+            at = at!!.parent;
+        }
+        foreach(w in on) { w.set_hovered(true); }
+        hover = target;
+    }
+
+    /** is the cell on a scrollbar of `w`? 1 for the one down the side, 2 for the one along the bottom, 0 for neither */
+    private static def bar_at(w: widget, column: long, row: long) : long {
+        if(w.bar_down && column >= w.content_x + w.content_wide && column < w.content_x + w.content_wide + w.look.scrollbar_size_y
+            && row >= w.content_y && row < w.content_y + w.content_tall) { return 1; }
+        if(w.bar_across && row >= w.content_y + w.content_tall && row < w.content_y + w.content_tall + w.look.scrollbar_size_x
+            && column >= w.content_x && column < w.content_x + w.content_wide) { return 2; }
+        return 0;
+    }
+
+    private def drag_bar(e: mouse_event) {
+        w := dragging_bar!!;
+        if(dragging_down) {
+            if(w.content_tall > 0) { w.scroll_to(w.scroll_x, (e.screen_y - w.content_y) * w.virtual_tall / w.content_tall - w.content_tall / 2); }
+        } else {
+            if(w.content_wide > 0) { w.scroll_to((e.screen_x - w.content_x) * w.virtual_wide / w.content_wide - w.content_wide / 2, w.scroll_y); }
+        }
+    }
+
+    private def mouse_did(e: mouse_event) {
+        if(dragging_bar != null) {
+            if(e.kind == "up") { dragging_bar = null; } else { drag_bar(e); }
+            return;
+        }
+        target : widget? = widget_at(e.screen_x, e.screen_y);
+        if(e.kind == "move" || e.kind == "down") { set_hover(target); }
+        if(e.kind == "move" && e.button == 0) { pointer_moved(target, e.screen_x, e.screen_y); }
+        else if(e.kind == "down") { pointer_moved(null, 0, 0); }
+        if(captured != null) { target = captured; }
+        if(target == null) { return; }
+        w := target!!;
+        if(w.disabled()) { return; }
+
+        if(e.kind == "down") {
+            clear_selection();
+            press_x = e.screen_x;
+            press_y = e.screen_y;
+            on_bar : long = bar_at(w, e.screen_x, e.screen_y);
+            if(on_bar != 0) {
+                dragging_bar = w;
+                dragging_down = on_bar == 1;
+                drag_bar(e);
+                return;
+            }
+            // the keyboard goes to the widget pressed, or to the nearest one around it that may have it
+            at : widget? = w;
+            while(at != null && !at!!.focusable) { at = at!!.parent; }
+            if(at != null) { focus(at!!); }
+            pressed = w;
+            captured = w;
+        }
+        if(e.kind == "up") { captured = null; }
+
+        // the widget and the ones around it see it, each from its own corner
+        at : widget? = w;
+        while(at != null && !e.handled) {
+            seen := e.seen_from(at!!.x, at!!.y);
+            at!!.on_mouse(seen);
+            if(seen.handled) { e.stop(); }
+            at = at!!.parent;
+        }
+
+        // dragging over what no widget wants for itself selects the text on the screen
+        if(e.kind == "move" && e.button == 1 && !e.handled && pressed != null) {
+            selecting = true;
+            select_from_x = press_x;
+            select_from_y = press_y;
+            select_to_x = e.screen_x;
+            select_to_y = e.screen_y;
+            paint_asked = true;
+        }
+
+        if(e.is_scroll() && !e.handled) {
+            at = w;
+            while(at != null) {
+                a := at!!;
+                if(a.scrolls()) {
+                    before_x : long = a.scroll_x;
+                    before_y : long = a.scroll_y;
+                    if(e.kind == "scroll_up") { if(e.shift) { a.scroll_by(-4, 0); } else { a.scroll_by(0, -3); } }
+                    else if(e.kind == "scroll_down") { if(e.shift) { a.scroll_by(4, 0); } else { a.scroll_by(0, 3); } }
+                    else if(e.kind == "scroll_left") { a.scroll_by(-4, 0); }
+                    else { a.scroll_by(4, 0); }
+                    if(a.scroll_x != before_x || a.scroll_y != before_y) { break; }
+                }
+                at = a.parent;
+            }
+        }
+
+        if(e.kind == "up" && pressed != null && has_selection()) { pressed = null; }
+        if(e.kind == "up" && pressed != null) {
+            was := pressed!!;
+            pressed = null;
+            over := widget_at(e.screen_x, e.screen_y);
+            if(over != null && over!! == was) {
+                time : long = now_ms();
+                if(last_click_on != null && last_click_on!! == was && time - last_click_time < 400) { click_count++; } else { click_count = 1; }
+                last_click_on = was;
+                last_click_time = time;
+                at = was;
+                handled : bool = false;
+                while(at != null && !handled) {
+                    click := e.seen_from(at!!.x, at!!.y);
+                    click.kind = "click";
+                    click.clicks = click_count;
+                    at!!.on_click(click);
+                    handled = click.handled;
+                    at = at!!.parent;
+                }
+            }
+        }
+    }
+}

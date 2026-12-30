@@ -1,0 +1,226 @@
+mod terminal;
+
+import ( std.io, std.text )
+
+/**
+ * The numbers the cells of a frame keep for their styles. A frame holds, for every cell, one number for the character and
+ * one for how it looks; this table is where a style gets its number and where the number becomes ANSI codes again. Two
+ * styles that render the same way get the same number, so comparing two cells is comparing two numbers.
+ *
+ *     id := look_table.id_of(style.of().bold().red());
+ *     look_table.codes_of(id)                          "1;31"
+ *     look_table.style_of(id)                          the style again (a test asks a cell how it looks)
+ *
+ * The number 0 is "no style". Everything is static.
+ */
+class look_table {
+    private static codes := new list<string>();
+    private static styles := new list<style>();
+    private static ids := new hash_map<string, long>();
+
+    static init {
+        codes.add("");
+        styles.add(style.none());
+    }
+
+    /** the number of `look` (0 for null and for a style that says nothing) */
+    static def id_of(look: style?) : long {
+        if(look == null) { return 0; }
+        s : style = look!!;
+        if(s.table_id >= 0) { return s.table_id; }
+        key := s.ansi_codes();
+        if(s.link.size() > 0) { key = key + "|" + s.link; }
+        if(key.size() == 0) { s.table_id = 0; return 0; }
+        id : long = ids.get_or(key, -1);
+        if(id < 0) {
+            id = codes.size();
+            codes.add(s.ansi_codes());
+            styles.add(s);
+            ids.put(key, id);
+        }
+        s.table_id = id;
+        return id;
+    }
+
+    /** the SGR numbers of the style with this number ("1;31"), "" for none */
+    static def codes_of(id: long) : string {
+        return codes.at(id);
+    }
+
+    /** the style with this number */
+    static def style_of(id: long) : style {
+        return styles.at(id);
+    }
+}
+
+/**
+ * One screen of cells: for every cell the character in it and the number of its style (look_table). A frame is what an
+ * app paints into; the difference between this frame and the one before is what is written to the terminal, so a
+ * screen that did not change costs nothing and one changed label costs a few bytes.
+ *
+ *     f := new frame(80, 24);
+ *     f.put(0, 0, 'H', look_table.id_of(style.of().bold()));
+ *     f.row_text(0)                       "H" and 79 spaces
+ *     f.changes(before)                   the escape sequences that turn the screen showing `before` into this frame
+ *     f.changes(null)                     the whole frame
+ *
+ * A character two cells wide takes its cell and the next one; the next one holds frame.continued. Writing over half of
+ * a wide character blanks the other half. Reads and writes outside the frame are ignored (a read gives a space).
+ * Most programs never touch a frame: widgets draw through a canvas.
+ */
+class frame {
+    /** what the second cell of a character two cells wide holds */
+    static const continued : long = -1;
+
+    width : long = 0;
+    height : long = 0;
+    points : long[] = new long[0];
+    looks : long[] = new long[0];
+
+    frame(width: long, height: long) {
+        resize(width, height);
+    }
+
+    /** a new size; everything is blank afterwards */
+    def resize(new_width: long, new_height: long) {
+        if(new_width < 0) { new_width = 0; }
+        if(new_height < 0) { new_height = 0; }
+        width = new_width;
+        height = new_height;
+        points = new long[width * height];
+        looks = new long[width * height];
+        clear();
+    }
+
+    /** every cell a space without a style */
+    def clear() {
+        n : long = sizeof(points);
+        for(i : long = 0; i < n; i++) { points[i] = 32; looks[i] = 0; }
+    }
+
+    /** the character `point` with the style number `look` at column `x` of line `y`; `wide` for one two cells wide */
+    def put(x: long, y: long, point: long, look: long, wide: bool) {
+        if(y < 0 || y >= height || x < 0 || x >= width) { return; }
+        i : long = y * width + x;
+        if(points[i] == continued && x > 0) { points[i - 1] = 32; }
+        if(x + 1 < width && points[i + 1] == continued) { points[i + 1] = 32; }
+        if(wide) {
+            if(x + 1 >= width) { points[i] = 32; looks[i] = look; return; }
+            if(x + 2 < width && points[i + 2] == continued) { points[i + 2] = 32; }
+            points[i] = point;
+            looks[i] = look;
+            points[i + 1] = continued;
+            looks[i + 1] = look;
+            return;
+        }
+        points[i] = point;
+        looks[i] = look;
+    }
+
+    def put(x: long, y: long, point: long, look: long) {
+        put(x, y, point, look, false);
+    }
+
+    /** the character at a cell (a space outside the frame, frame.continued for the second half of a wide one) */
+    def point_at(x: long, y: long) : long {
+        if(y < 0 || y >= height || x < 0 || x >= width) { return 32; }
+        return points[y * width + x];
+    }
+
+    /** the style number at a cell */
+    def look_at(x: long, y: long) : long {
+        if(y < 0 || y >= height || x < 0 || x >= width) { return 0; }
+        return looks[y * width + x];
+    }
+
+    /** the style at a cell */
+    def style_at(x: long, y: long) : style {
+        return look_table.style_of(look_at(x, y));
+    }
+
+    /** the characters of line `y`, without styles */
+    def row_text(y: long) : string {
+        return row_text(y, 0, width);
+    }
+
+    /** the characters of line `y` from column `from` up to (not including) `to` */
+    def row_text(y: long, from: long, to: long) : string {
+        if(y < 0 || y >= height) { return ""; }
+        if(from < 0) { from = 0; }
+        if(to > width) { to = width; }
+        run := new list<long>();
+        for(x : long = from; x < to; x++) {
+            p : long = points[y * width + x];
+            if(p != continued) { run.add(p); }
+        }
+        if(run.size() == 0) { return ""; }
+        return utf8.from_code_points(run.to_array());
+    }
+
+    /** every line, each without the spaces at its end, joined by line ends: what a person would read off the screen */
+    def to_text() : string {
+        lines := new list<string>();
+        for(y : long = 0; y < height; y++) { lines.add(row_text(y).trim_end()); }
+        return io_strings.join(lines, "\n");
+    }
+
+    /** a copy of this frame */
+    def copy() : frame {
+        made := new frame(width, height);
+        n : long = sizeof(points);
+        for(i : long = 0; i < n; i++) { made.points[i] = points[i]; made.looks[i] = looks[i]; }
+        return made;
+    }
+
+    private def unchanged(before: frame?, i: long) : bool {
+        if(before == null) { return false; }
+        b : frame = before!!;
+        return b.points[i] == points[i] && b.looks[i] == looks[i];
+    }
+
+    private static def flush_run(out: char_buffer, run: list<long>) {
+        if(run.size() == 0) { return; }
+        out.append(utf8.from_code_points(run.to_array()));
+        run.clear();
+    }
+
+    /**
+     * The escape sequences that turn a screen showing `before` into this frame: for every stretch of cells that
+     * differ, a cursor move, the styles and the characters. `before` null (or of another size) writes every cell.
+     * "" when nothing differs.
+     */
+    def changes(before: frame?) : string {
+        old : frame? = before;
+        if(old != null && (old!!.width != width || old!!.height != height)) { old = null; }
+        esc := io_strings.from_char(27);
+        out := new char_buffer(256);
+        run := new list<long>();
+        current : long = -1;
+        for(y : long = 0; y < height; y++) {
+            x : long = 0;
+            while(x < width) {
+                i : long = y * width + x;
+                if(unchanged(old, i)) { x++; continue; }
+                if(points[i] == continued && x > 0) { x--; }
+                out.append(esc + "[" + (y + 1) + ";" + (x + 1) + "H");
+                while(x < width) {
+                    i = y * width + x;
+                    if(points[i] == continued) { x++; continue; }
+                    if(unchanged(old, i)) { break; }
+                    if(looks[i] != current) {
+                        flush_run(out, run);
+                        current = looks[i];
+                        codes := look_table.codes_of(current);
+                        if(codes.size() == 0) { out.append(esc + "[0m"); } else { out.append(esc + "[0;" + codes + "m"); }
+                    }
+                    run.add(points[i]);
+                    x++;
+                }
+                flush_run(out, run);
+            }
+        }
+        if(out.length() == 0) { return ""; }
+        out.append(esc + "[0m");
+        return out.build();
+    }
+}

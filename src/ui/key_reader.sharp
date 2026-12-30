@@ -1,0 +1,322 @@
+mod terminal;
+
+import ( std.io, std.text )
+
+/**
+ * Turns what a terminal sends into events. A terminal sends bytes: a letter for a letter, an escape sequence for an
+ * arrow key, a function key, a mouse move or pasted text. The reader is fed the bytes as they arrive and gives the
+ * events that are complete; a sequence cut in two by the read waits for its rest.
+ *
+ *     reader := new key_reader();
+ *     foreach(e in reader.feed(bytes)) { ... }            // key_event, mouse_event, paste_event, focus_event
+ *     foreach(e in reader.flush()) { ... }                // nothing more came: a lone escape byte was the Escape key
+ *
+ * It reads the xterm sequences every current terminal sends (also the Windows console in its terminal mode), the
+ * mouse in SGR form (CSI < b ; x ; y M), bracketed paste and focus reports. The key names are those of key_event.
+ */
+class key_reader {
+    private pending := new list<long>();
+    private pasting : bool = false;
+    private pasted := new list<long>();
+
+    /** true when bytes are waiting for the rest of their sequence */
+    def is_waiting() : bool {
+        return pending.size() > 0 && !pasting;
+    }
+
+    /** more bytes from the terminal; the events they complete */
+    def feed(bytes: string) : list<event> {
+        d : char[] = bytes.data!!;
+        n : long = sizeof(d);
+        for(i : long = 0; i < n; i++) { pending.add(d[i] & 255); }
+        return read(false);
+    }
+
+    /** nothing more is coming for now: what is waiting is taken as it is (a lone escape byte is the Escape key) */
+    def flush() : list<event> {
+        return read(true);
+    }
+
+    private def read(final: bool) : list<event> {
+        out := new list<event>();
+        at : long = 0;
+        n : long = pending.size();
+        while(at < n) {
+            if(pasting) {
+                at = read_paste(at, out);
+                if(pasting) { break; }
+                continue;
+            }
+            used : long = read_one(at, final, out);
+            if(used == 0) { break; }
+            at += used;
+        }
+        if(at >= n) { pending.clear(); } else if(at > 0) { pending.remove_range(0, at); }
+        return out;
+    }
+
+    /** pasted bytes up to the end mark ESC [ 201 ~; returns the new position */
+    private def read_paste(at: long, out: list<event>) : long {
+        n : long = pending.size();
+        while(at < n) {
+            if(pending.at(at) == 27 && at + 5 < n + 0 && pending.at(at + 1) == 91 && pending.at(at + 2) == 50
+                && pending.at(at + 3) == 48 && pending.at(at + 4) == 49 && pending.at(at + 5) == 126) {
+                out.add(new paste_event(text_of(pasted)));
+                pasted.clear();
+                pasting = false;
+                return at + 6;
+            }
+            // the end mark may be cut in two: keep an escape that could start it
+            if(pending.at(at) == 27 && n - at < 6) { return at; }
+            pasted.add(pending.at(at));
+            at++;
+        }
+        return at;
+    }
+
+    private static def text_of(bytes: list<long>) : string {
+        made := new char_buffer(bytes.size() + 1);
+        foreach(b in bytes) {
+            // line ends arrive as \r from most terminals
+            if(b == 13) { made.append_repeated(10, 1); } else { made.append_repeated(b, 1); }
+        }
+        return made.build().replace_all("\n\n", "\n");
+    }
+
+    private def key(name: string, character: string) : event {
+        return new key_event(name, character);
+    }
+
+    /** the number of bytes one event takes from position `at`, 0 when it is not complete yet */
+    private def read_one(at: long, final: bool, out: list<event>) : long {
+        n : long = pending.size();
+        b : long = pending.at(at);
+        if(b == 27) {
+            if(at + 1 >= n) {
+                if(!final) { return 0; }
+                out.add(key("escape", ""));
+                return 1;
+            }
+            next : long = pending.at(at + 1);
+            if(next == 91) { return read_csi(at, final, out); }
+            if(next == 79) {
+                if(at + 2 >= n) {
+                    if(!final) { return 0; }
+                    out.add(key("alt+O", ""));
+                    return 2;
+                }
+                name := ss3_name(pending.at(at + 2));
+                if(name.size() > 0) { out.add(key(name, "")); }
+                return 3;
+            }
+            if(next == 27) {
+                out.add(key("escape", ""));
+                return 1;
+            }
+            // escape in front of a key: alt was held
+            inner := new list<event>();
+            used : long = read_plain(at + 1, final, inner);
+            if(used == 0) { return 0; }
+            foreach(e in inner) {
+                k := e as key_event;
+                out.add(key("alt+" + k.key, ""));
+            }
+            return used + 1;
+        }
+        return read_plain(at, final, out);
+    }
+
+    /** a key that is not an escape sequence */
+    private def read_plain(at: long, final: bool, out: list<event>) : long {
+        n : long = pending.size();
+        b : long = pending.at(at);
+        if(b == 13) { out.add(key("enter", "")); return 1; }
+        if(b == 9) { out.add(key("tab", "")); return 1; }
+        if(b == 127 || b == 8) { out.add(key("backspace", "")); return 1; }
+        if(b == 0) { out.add(key("ctrl+@", "")); return 1; }
+        if(b == 27) { out.add(key("escape", "")); return 1; }
+        if(b < 27) { out.add(key("ctrl+" + io_strings.from_char(b + 96), "")); return 1; }
+        if(b < 32) { out.add(key("ctrl+" + io_strings.from_char(b + 64), "")); return 1; }
+        if(b == 32) { out.add(key("space", " ")); return 1; }
+        if(b < 128) {
+            c := io_strings.from_char(b);
+            out.add(key(c, c));
+            return 1;
+        }
+        // a UTF-8 character of two, three or four bytes
+        length : long = 1;
+        if(b >= 240) { length = 4; } else if(b >= 224) { length = 3; } else if(b >= 192) { length = 2; }
+        if(at + length > n) {
+            if(!final) { return 0; }
+            return n - at;
+        }
+        made := new char_buffer(4);
+        for(i : long = 0; i < length; i++) { made.append_repeated(pending.at(at + i), 1); }
+        c := made.build();
+        out.add(key(c, c));
+        return length;
+    }
+
+    private static def ss3_name(b: long) : string {
+        when(b) {
+            65 -> { return "up"; }
+            66 -> { return "down"; }
+            67 -> { return "right"; }
+            68 -> { return "left"; }
+            70 -> { return "end"; }
+            72 -> { return "home"; }
+            80 -> { return "f1"; }
+            81 -> { return "f2"; }
+            82 -> { return "f3"; }
+            83 -> { return "f4"; }
+            77 -> { return "enter"; }
+            else -> { return ""; }
+        }
+    }
+
+    /** "shift+", "alt+", "ctrl+" for the modifier number of a sequence (1 + shift 1 + alt 2 + ctrl 4) */
+    private static def held(modifier: long) : string {
+        if(modifier <= 1) { return ""; }
+        bits : long = modifier - 1;
+        words := "";
+        if((bits & 4) != 0) { words = words + "ctrl+"; }
+        if((bits & 2) != 0) { words = words + "alt+"; }
+        if((bits & 1) != 0) { words = words + "shift+"; }
+        return words;
+    }
+
+    private static def tilde_name(number: long) : string {
+        when(number) {
+            1 -> { return "home"; }
+            2 -> { return "insert"; }
+            3 -> { return "delete"; }
+            4 -> { return "end"; }
+            5 -> { return "pageup"; }
+            6 -> { return "pagedown"; }
+            7 -> { return "home"; }
+            8 -> { return "end"; }
+            11 -> { return "f1"; }
+            12 -> { return "f2"; }
+            13 -> { return "f3"; }
+            14 -> { return "f4"; }
+            15 -> { return "f5"; }
+            17 -> { return "f6"; }
+            18 -> { return "f7"; }
+            19 -> { return "f8"; }
+            20 -> { return "f9"; }
+            21 -> { return "f10"; }
+            23 -> { return "f11"; }
+            24 -> { return "f12"; }
+            else -> { return ""; }
+        }
+    }
+
+    /** ESC [ ... : the keys with names, the mouse, paste and focus */
+    private def read_csi(at: long, final: bool, out: list<event>) : long {
+        n : long = pending.size();
+        // the parameters run up to a final byte 64..126
+        end : long = at + 2;
+        while(end < n) {
+            c : long = pending.at(end);
+            if(c >= 64 && c <= 126) { break; }
+            end++;
+        }
+        if(end >= n) {
+            if(!final) { return 0; }
+            out.add(key("escape", ""));
+            return 1;
+        }
+        last : long = pending.at(end);
+        used : long = end - at + 1;
+        mouse : bool = at + 2 < n && pending.at(at + 2) == 60;
+        numbers := new list<long>();
+        value : long = 0;
+        any : bool = false;
+        start : long = at + 2;
+        if(mouse) { start++; }
+        for(i : long = start; i < end; i++) {
+            c : long = pending.at(i);
+            if(c >= 48 && c <= 57) { value = value * 10 + (c - 48); any = true; }
+            else if(c == 59 || c == 58) { numbers.add(value); value = 0; any = false; }
+        }
+        if(any || numbers.size() > 0) { numbers.add(value); }
+
+        if(mouse) {
+            if(numbers.size() >= 3 && (last == 77 || last == 109)) { out.add(mouse_of(numbers.at(0), numbers.at(1), numbers.at(2), last == 109)); }
+            return used;
+        }
+        first : long = 1;
+        if(numbers.size() > 0) { first = numbers.at(0); }
+        modifier : long = 1;
+        if(numbers.size() > 1) { modifier = numbers.at(1); }
+        when(last) {
+            65 -> { out.add(key(held(modifier) + "up", "")); }
+            66 -> { out.add(key(held(modifier) + "down", "")); }
+            67 -> { out.add(key(held(modifier) + "right", "")); }
+            68 -> { out.add(key(held(modifier) + "left", "")); }
+            70 -> { out.add(key(held(modifier) + "end", "")); }
+            72 -> { out.add(key(held(modifier) + "home", "")); }
+            80 -> { out.add(key(held(modifier) + "f1", "")); }
+            81 -> { out.add(key(held(modifier) + "f2", "")); }
+            82 -> { out.add(key(held(modifier) + "f3", "")); }
+            83 -> { out.add(key(held(modifier) + "f4", "")); }
+            90 -> { out.add(key("shift+tab", "")); }
+            73 -> { out.add(new focus_event(true)); }
+            79 -> { out.add(new focus_event(false)); }
+            126 -> {
+                if(first == 200) { pasting = true; pasted.clear(); }
+                else {
+                    name := tilde_name(first);
+                    if(name.size() > 0) { out.add(key(held(modifier) + name, "")); }
+                }
+            }
+            117 -> {
+                // CSI code ; modifier u: a key by its code point (the kitty keyboard protocol's plain form)
+                name := code_name(first);
+                if(name.size() > 0) {
+                    typed := "";
+                    if(modifier <= 2 && first >= 32 && first != 127) { typed = utf8.from_code_points(new long[] { first }); }
+                    out.add(key(held(modifier) + name, typed));
+                }
+            }
+            else -> { }
+        }
+        return used;
+    }
+
+    private static def code_name(code: long) : string {
+        when(code) {
+            13 -> { return "enter"; }
+            9 -> { return "tab"; }
+            27 -> { return "escape"; }
+            127 -> { return "backspace"; }
+            32 -> { return "space"; }
+            else -> { }
+        }
+        if(code < 32) { return ""; }
+        return utf8.from_code_points(new long[] { code });
+    }
+
+    private static def mouse_of(code: long, column: long, row: long, released: bool) : event {
+        button : long = (code & 3) + 1;
+        if(button == 4) { button = 0; }
+        kind := "down";
+        if(released) { kind = "up"; }
+        if((code & 64) != 0) {
+            when(code & 3) {
+                0 -> { kind = "scroll_up"; }
+                1 -> { kind = "scroll_down"; }
+                2 -> { kind = "scroll_left"; }
+                else -> { kind = "scroll_right"; }
+            }
+            button = 0;
+        } else if((code & 32) != 0) {
+            kind = "move";
+        }
+        made := new mouse_event(kind, column - 1, row - 1, button);
+        made.shift = (code & 4) != 0;
+        made.alt = (code & 8) != 0;
+        made.ctrl = (code & 16) != 0;
+        return made;
+    }
+}

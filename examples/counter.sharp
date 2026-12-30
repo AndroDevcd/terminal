@@ -1,0 +1,23 @@
+mod terminal.examples.counter;
+
+import ( terminal )
+
+/** The smallest app: a number, two buttons, and q to quit. */
+class counter base app {
+    count := state(0);
+
+    override def compose() {
+        header("Counter");
+        label { "count: " + count.value }.id("total");
+        horizontal {
+            button("-") { count.value -= 1; }.id("less");
+            button("+") { count.value += 1; }.id("more").primary();
+        }.height(3);
+        footer();
+        bind("q", "Quit") { quit(); };
+    }
+}
+
+def main() {
+    new counter().run();
+}

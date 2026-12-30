@@ -1,0 +1,261 @@
+mod terminal;
+
+import ( std.io, std.system )
+
+/**
+ * Runs an app without a terminal, for tests: the app is built and drawn into a screen of a size the test picks, and
+ * the pilot presses keys, clicks and types the way a person would, and reads the screen back.
+ *
+ *     tests "counter" {
+ *         test "plus adds one" {
+ *             p := pilot.run(new counter());              // 80 by 24; pilot.run(app, wide, tall) for another size
+ *             p.click("#more").click("#more");
+ *             p.press("tab", "enter");
+ *             expect(p.text_of("total")).should_be("count: 3");
+ *             expect_true(p.shows("count: 3"));
+ *             p.stop();
+ *         }
+ *     }
+ *
+ * Every action is finished before the call returns: the events were handed out, what they changed was laid out and
+ * drawn. A widget is named by its id ("total"), or by a selector ("#total", "button.primary"). Time is the standard
+ * library's: with test_time() in the test, `clock.advance_seconds(1); p.pause();` runs the timers that became due.
+ * Textual's analogue is Pilot (App.run_test()); std.guikit.testing is the same idea for windows.
+ */
+class pilot {
+    /** the app under test */
+    running : app;
+    private device : headless_driver;
+
+    private pilot(running: app, device: headless_driver) {
+        self->running = running;
+        self->device = device;
+    }
+
+    /** builds `tested` on a screen of 80 by 24 */
+    static def run(tested: app) : pilot {
+        return run(tested, 80, 24);
+    }
+
+    /** builds `tested` on a screen of `wide` by `tall` */
+    static def run(tested: app, wide: long, tall: long) : pilot {
+        device := new headless_driver(wide, tall);
+        tested.start(device);
+        return new pilot(tested, device);
+    }
+
+    /** ends the app */
+    def stop() {
+        running.finish();
+    }
+
+    /** lets everything that is waiting happen: timers that are due, work handed over with on_main, and a redraw */
+    def pause() : self {
+        running.settle();
+        return self;
+    }
+
+    /** presses keys, one after the other: press("tab", "enter", "ctrl+s", "a") */
+    def press(keys: string...) : self {
+        foreach(key in keys) {
+            typed := "";
+            if(key == "space") { typed = " "; }
+            else if(unicode_length(key) == 1) { typed = key; }
+            running.handle(new key_event(key, typed));
+            running.settle();
+        }
+        return self;
+    }
+
+    private static def unicode_length(words: string) : long {
+        return sizeof(code_points.of(words));
+    }
+
+    /** types `words`, character by character */
+    def type(words: string) : self {
+        points := code_points.of(words);
+        for(i : long = 0; i < sizeof(points); i++) {
+            one := code_points.to_string(points, i, i + 1);
+            if(one == " ") { running.handle(new key_event("space", " ")); }
+            else if(one == "\n") { running.handle(new key_event("enter", "")); }
+            else if(one == "\t") { running.handle(new key_event("tab", "")); }
+            else { running.handle(new key_event(one, one)); }
+            running.settle();
+        }
+        return self;
+    }
+
+    /** pastes `words`, as the terminal's paste does */
+    def paste(words: string) : self {
+        running.handle(new paste_event(words));
+        running.settle();
+        return self;
+    }
+
+    /** the widget called `name`: an id ("total") or a selector ("#total", "button.primary"); fails when there is none */
+    def widget(name: string) : widget {
+        found : widget? = null;
+        plain : bool = !(name.contains("#") || name.contains(".") || name.contains(" ") || name.contains(":") || name.contains(">"));
+        if(plain) { found = running.find(name); }
+        if(found == null) {
+            try { found = running.screen().query_one(name); } catch(e: css_exception) { found = null; }
+        }
+        if(found == null) { throw new no_such_element_exception("pilot: there is no widget \"" + name + "\" on the screen:\n" + screen()); }
+        return found!!;
+    }
+
+    /** the widget with the id `id`, as a `t` */
+    def one<t>(id: string) : t {
+        return widget(id) as t;
+    }
+
+    private def mouse(kind: string, column: long, row: long, button: long) {
+        running.handle(new mouse_event(kind, column, row, button));
+        running.settle();
+    }
+
+    /** a click of the left button at a cell of the screen */
+    def click_at(column: long, row: long) : self {
+        mouse("move", column, row, 0);
+        mouse("down", column, row, 1);
+        mouse("up", column, row, 1);
+        return self;
+    }
+
+    /** a click in the middle of the widget called `name` */
+    def click(name: string) : self {
+        w := widget(name);
+        w.scroll_visible();
+        running.settle();
+        return click_at(w.x + w.wide / 2, w.y + w.tall / 2);
+    }
+
+    /** a click on the widget called `name`, `across` cells and `down` lines from its top left corner */
+    def click(name: string, across: long, down: long) : self {
+        w := widget(name);
+        return click_at(w.x + across, w.y + down);
+    }
+
+    def double_click(name: string) : self {
+        click(name);
+        return click(name);
+    }
+
+    /** the pointer moves to the middle of the widget called `name` */
+    def hover(name: string) : self {
+        w := widget(name);
+        mouse("move", w.x + w.wide / 2, w.y + w.tall / 2, 0);
+        return self;
+    }
+
+    /** the pointer moves to a cell of the screen */
+    def move_to(column: long, row: long) : self {
+        mouse("move", column, row, 0);
+        return self;
+    }
+
+    /** presses the left button on the first cell, moves to the second and lets go */
+    def drag(from_column: long, from_row: long, to_column: long, to_row: long) : self {
+        mouse("down", from_column, from_row, 1);
+        mouse("move", to_column, to_row, 1);
+        mouse("up", to_column, to_row, 1);
+        return self;
+    }
+
+    /** turns the wheel `notches` times down (up for a negative number) over the widget called `name` */
+    def wheel(name: string, notches: long) : self {
+        w := widget(name);
+        kind := "scroll_down";
+        if(notches < 0) { kind = "scroll_up"; notches = 0 - notches; }
+        for(i : long = 0; i < notches; i++) { mouse(kind, w.x + w.wide / 2, w.y + w.tall / 2, 0); }
+        return self;
+    }
+
+    /** the terminal gets another size */
+    def resize(wide: long, tall: long) : self {
+        device.resize(wide, tall);
+        running.settle();
+        return self;
+    }
+
+    /** the screen as text: every line without the spaces at its end */
+    def screen() : string {
+        return running.frame().to_text();
+    }
+
+    /** line `row` of the screen (0 is the first), without the spaces at its end */
+    def line(row: long) : string {
+        return running.frame().row_text(row).trim_end();
+    }
+
+    /** is `words` somewhere on the screen? */
+    def shows(words: string) : bool {
+        return screen().contains(words);
+    }
+
+    /** what the widget called `name` shows: its lines, each without the spaces at its ends, joined by line ends */
+    def text_of(name: string) : string {
+        w := widget(name);
+        shown := running.frame();
+        lines := new list<string>();
+        for(row : long = w.y; row < w.y + w.tall; row++) {
+            lines.add(shown.row_text(row, w.x, w.x + w.wide).trim());
+        }
+        while(lines.is_not_empty() && lines.last().size() == 0) { lines.pop_last(); }
+        while(lines.is_not_empty() && lines.first().size() == 0) { lines.pop_first(); }
+        return io_strings.join(lines, "\n");
+    }
+
+    /**
+     * Compares the screen with the one kept in the file `tests/snapshots/<name>.txt`: "" when they are the same,
+     * else the lines that differ. When there is no such file yet - or the environment variable
+     * SHARP_UPDATE_SNAPSHOTS is set - the screen is written to it and "" is the answer.
+     *
+     *     expect(p.snapshot("counter_start")).should_be("");
+     */
+    def snapshot(name: string) : string {
+        return snapshot(name, "tests/snapshots");
+    }
+
+    /** the same, with the snapshots in `folder` */
+    def snapshot(name: string, folder: string) : string {
+        kept := new file(folder + "/" + name + ".txt");
+        now := screen();
+        if(!kept.exists() || environment.has("SHARP_UPDATE_SNAPSHOTS")) {
+            new file(folder).mkdirs();
+            kept.write_text(now + "\n");
+            return "";
+        }
+        before := kept.read_text().replace_all("\r\n", "\n").trim_end();
+        if(before == now.trim_end()) { return ""; }
+        was := before.split("\n");
+        is_now := now.trim_end().split("\n");
+        differences := new list<string>();
+        count : long = sizeof(was);
+        if(sizeof(is_now) > count) { count = sizeof(is_now); }
+        for(i : long = 0; i < count; i++) {
+            old_line := "";
+            new_line := "";
+            if(i < sizeof(was)) { old_line = was[i]; }
+            if(i < sizeof(is_now)) { new_line = is_now[i]; }
+            if(old_line != new_line) { differences.add("line " + (i + 1) + "\n  kept: " + old_line + "\n  now:  " + new_line); }
+        }
+        return "the screen differs from " + kept.path + ":\n" + io_strings.join(differences, "\n");
+    }
+
+    /** how a cell of the screen looks */
+    def style_at(column: long, row: long) : style {
+        return running.frame().style_at(column, row);
+    }
+
+    /** the id of the widget that has the keyboard ("" when none has it, or it has no id) */
+    def focused() : string {
+        if(running.focused == null) { return ""; }
+        return running.focused!!.id_name;
+    }
+
+    /** how many times something was written to the terminal */
+    def writes() : long {
+        return device.writes;
+    }
+}

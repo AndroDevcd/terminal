@@ -1,0 +1,681 @@
+mod terminal;
+
+import ( std.io )
+
+/** One column of a data_table: its heading, its width and which way its cells lean. */
+class data_column {
+    words : string = "";
+    fixed : long = 0;
+    lean : string = "left";
+    /** the width worked out for it */
+    wide : long = 0;
+
+    data_column(words: string) {
+        self->words = words;
+    }
+
+    /** exactly this many cells wide (longer cells are cut with an ellipsis) */
+    def width(cells: long) : self { fixed = cells; return self; }
+    def right() : self { lean = "right"; return self; }
+    def centre() : self { lean = "center"; return self; }
+    def center() : self { lean = "center"; return self; }
+}
+
+/**
+ * A table to move through: headings that stay in place, rows that scroll, a cursor.
+ *
+ *     files := data_table().id("files");
+ *     files.columns("Name", "Kind");
+ *     files.add_column("Size").right();
+ *     files.add_row("build.sharp", "source", "12 kB");
+ *     files.add_row("README.md", "text", "3 kB");
+ *     files.when_selected { row -> open(files.cell(row, 0)); };
+ *     files.sort(2);                                        // by the third column; again: the other way round
+ *
+ * Up, down, page up, page down, home and end move the cursor, Enter picks its row; a click on a row moves the
+ * cursor there and picks it, a click on a heading sorts by that column (numbers as numbers). cell_cursor() moves
+ * a cursor from cell to cell (left and right too), no_cursor() shows none; zebra() shades every other row.
+ * It sends "data_table.highlighted" and "data_table.selected" (`number` is the row), and "data_table.sorted".
+ * (The package's `table` prints a table outside an app, or inside one with show(...); this is the one to work in.)
+ */
+class data_table base widget {
+    headings := new list<data_column>();
+    protected lines := new list<list<string> >();
+    protected at_row : long = 0;
+    protected at_column : long = 0;
+    protected cursor_kind : string = "row";
+    protected striped : bool = false;
+    protected with_header : bool = true;
+    protected sorted_by : long = -1;
+    protected sorted_down : bool = false;
+    protected selected_actions := new list<(long)()>();
+    protected highlighted_actions := new list<(long)()>();
+    protected measured : bool = false;
+    protected pinned : long = 0;
+
+    init { kind("data_table"); focusable = true; }
+
+    /** adds a column and gives it back for its settings: add_column("Size").right().width(8) */
+    def add_column(words: string) : data_column {
+        made := new data_column(words);
+        headings.add(made);
+        changed();
+        return made;
+    }
+
+    /** these columns, after the ones it has */
+    def columns(all: string...) : self {
+        foreach(one in all) { headings.add(new data_column(one)); }
+        changed();
+        return self;
+    }
+
+    /** adds a row; cells that are missing are empty */
+    def add_row(cells: string...) : self {
+        made := new list<string>();
+        foreach(one in cells) { made.add(one); }
+        lines.add(made);
+        changed();
+        return self;
+    }
+
+    /** adds a row from a list */
+    def add_row(cells: list<string>) : self {
+        lines.add(cells);
+        changed();
+        return self;
+    }
+
+    /** takes the row at `row` out */
+    def remove_row(row: long) : self {
+        if(row < 0 || row >= lines.size()) { return self; }
+        lines.remove_at(row);
+        if(at_row >= lines.size()) { at_row = lines.size() - 1; }
+        if(at_row < 0) { at_row = 0; }
+        changed();
+        return self;
+    }
+
+    /** no rows (the columns stay) */
+    def clear() : self {
+        lines.clear();
+        at_row = 0;
+        scroll_to(0, 0);
+        changed();
+        return self;
+    }
+
+    def row_count() : long { return lines.size(); }
+    def column_count() : long { return headings.size(); }
+
+    /** what the cell says ("" outside the table) */
+    def cell(row: long, column: long) : string {
+        if(row < 0 || row >= lines.size()) { return ""; }
+        cells_of := lines.at(row);
+        if(column < 0 || column >= cells_of.size()) { return ""; }
+        return cells_of.at(column);
+    }
+
+    /** other words in a cell */
+    def update_cell(row: long, column: long, words: string) : self {
+        if(row < 0 || row >= lines.size() || column < 0) { return self; }
+        cells_of := lines.at(row);
+        while(cells_of.size() <= column) { cells_of.add(""); }
+        cells_of.put(column, words);
+        changed();
+        return self;
+    }
+
+    /** the row the cursor is on */
+    def cursor_row() : long { return at_row; }
+    def cursor_column() : long { return at_column; }
+
+    /** the cursor is a whole row (the default) / one cell / not shown */
+    def row_cursor() : self { cursor_kind = "row"; refresh(); return self; }
+    def cell_cursor() : self { cursor_kind = "cell"; refresh(); return self; }
+    def no_cursor() : self { cursor_kind = "none"; refresh(); return self; }
+    /** the first `count` columns stay in place while the others scroll sideways */
+    def fixed_columns(count: long) : self { pinned = count; refresh(); return self; }
+    /** every other row shaded */
+    def zebra() : self { striped = true; refresh(); return self; }
+    /** without the line of headings */
+    def no_header() : self { with_header = false; changed(); return self; }
+
+    def when_selected(action: (long)()) : self { selected_actions.add(action); return self; }
+    def when_highlighted(action: (long)()) : self { highlighted_actions.add(action); return self; }
+
+    private def changed() {
+        measured = false;
+        relayout();
+    }
+
+    private def measure() {
+        if(measured) { return; }
+        measured = true;
+        for(i : long = 0; i < headings.size(); i++) {
+            column := headings.at(i);
+            if(column.fixed > 0) { column.wide = column.fixed; continue; }
+            widest : long = markup.parse(column.words).cell_len();
+            if(sorted_by == i) { widest += 2; }
+            foreach(cells_of in lines) {
+                if(i < cells_of.size()) {
+                    size : long = markup.parse(cells_of.at(i)).cell_len();
+                    if(size > widest) { widest = size; }
+                }
+            }
+            column.wide = widest;
+        }
+    }
+
+    private def header_rows() : long {
+        if(with_header) { return 1; }
+        return 0;
+    }
+
+    override def content_width() : long {
+        measure();
+        total : long = 0;
+        foreach(column in headings) { total += column.wide + 2; }
+        return total;
+    }
+
+    override def content_height(wide: long) : long {
+        return lines.size() + header_rows();
+    }
+
+    /** puts the cursor on a row (and a column) */
+    def move_cursor(row: long, column: long) : self {
+        if(lines.is_empty()) { return self; }
+        if(row < 0) { row = 0; }
+        if(row >= lines.size()) { row = lines.size() - 1; }
+        if(column < 0) { column = 0; }
+        if(column >= headings.size()) { column = headings.size() - 1; }
+        moved : bool = row != at_row;
+        at_row = row;
+        at_column = column;
+        // the cursor's line stays in view, under the headings
+        line : long = at_row + header_rows();
+        if(line - header_rows() < scroll_y) { scroll_to(scroll_x, line - header_rows()); }
+        else if(content_tall > 0 && line >= scroll_y + content_tall) { scroll_to(scroll_x, line - content_tall + 1); }
+        if(cursor_kind == "cell") {
+            left : long = 0;
+            for(i : long = 0; i < at_column; i++) { left += headings.at(i).wide + 2; }
+            if(left < scroll_x) { scroll_to(left, scroll_y); }
+            else if(content_wide > 0 && left + headings.at(at_column).wide + 2 > scroll_x + content_wide) {
+                scroll_to(left + headings.at(at_column).wide + 2 - content_wide, scroll_y);
+            }
+        }
+        if(moved) {
+            foreach(action in highlighted_actions) { action(at_row); }
+            post("highlighted", "", at_row);
+        }
+        refresh();
+        return self;
+    }
+
+    /** picks the row the cursor is on */
+    def select() : self {
+        if(at_row < 0 || at_row >= lines.size()) { return self; }
+        foreach(action in selected_actions) { action(at_row); }
+        post("selected", "", at_row);
+        return self;
+    }
+
+    private static def as_number(words: string) : double? {
+        cleaned := words.trim().replace_all(",", "");
+        return cleaned.to_double_or_null();
+    }
+
+    /** sorts the rows by a column: upward, and the other way round when it is sorted by that column already */
+    def sort(column: long) : self {
+        return sort(column, sorted_by == column && !sorted_down);
+    }
+
+    /** sorts the rows by a column, downward or upward; cells that are all numbers are compared as numbers */
+    def sort(column: long, downward: bool) : self {
+        if(column < 0 || column >= headings.size()) { return self; }
+        sorted_by = column;
+        sorted_down = downward;
+        numeric : bool = true;
+        foreach(cells_of in lines) {
+            if(column < cells_of.size() && cells_of.at(column).trim().size() > 0 && as_number(markup.plain(cells_of.at(column))) == null) { numeric = false; break; }
+        }
+        direction : double = 1;
+        if(downward) { direction = -1; }
+        col : long = column;
+        lines.sort({ a: list<string>, b: list<string> -> (double)
+            left := "";
+            right := "";
+            if(col < a.size()) { left = markup.plain(a.at(col)); }
+            if(col < b.size()) { right = markup.plain(b.at(col)); }
+            if(numeric) {
+                x : double = as_number(left) ?: 0;
+                y : double = as_number(right) ?: 0;
+                if(x < y) { return 0 - direction; }
+                if(x > y) { return direction; }
+                return 0;
+            }
+            return left.compare_to_ignore_case(right) * direction;
+        });
+        changed();
+        post("sorted", headings.at(column).words, column);
+        return self;
+    }
+
+    private def fitted(words: string, wide: long, lean: string) : text {
+        shown := markup.parse(words);
+        if(shown.cell_len() > wide) { shown.truncate(wide, "ellipsis", false); }
+        shown.align(lean, wide);
+        return shown;
+    }
+
+    override def paint(c: canvas) {
+        measure();
+        colors := app.now().colors();
+        cursor := style.of_background(colors.color("primary")).color(theme.text_on(colors.color("primary")));
+        if(!has_focus()) { cursor = style.of_background(colors.color("surface-lighten-3")); }
+        stripe := style.of_background(colors.color("surface-lighten-1"));
+        head := style.of_background(colors.color("panel")).bold();
+        first : long = c.first_seen();
+        last : long = c.last_seen();
+        top : long = header_rows();
+        for(line : long = first; line <= last; line++) {
+            row : long = line - top;
+            if(row < 0 || row >= lines.size()) { continue; }
+            // (the line under the pinned headings is drawn over by them)
+            band := c;
+            if(cursor_kind == "row" && row == at_row) { band = c.over(cursor); band.fill(0, line, c.width, 1, null); }
+            else if(striped && row % 2 == 1) { band = c.over(stripe); band.fill(0, line, c.width, 1, null); }
+            // the columns that scroll first, then the ones that stay, over them
+            for(pass : long = 0; pass < 2; pass++) {
+                left : long = 0;
+                for(i : long = 0; i < headings.size(); i++) {
+                    column := headings.at(i);
+                    stays : bool = i < pinned && scroll_x > 0;
+                    if(stays == (pass == 1)) {
+                        at_x : long = left;
+                        if(stays) { at_x = left + scroll_x; }
+                        cell_canvas := band;
+                        if(cursor_kind == "cell" && row == at_row && i == at_column) { cell_canvas = c.over(cursor); }
+                        if(stays || cell_canvas != band) { cell_canvas.fill(at_x, line, column.wide + 2, 1, null); }
+                        cell_canvas.line(at_x + 1, line, fitted(cell(row, i), column.wide, column.lean).render_segments(""));
+                    }
+                    left += column.wide + 2;
+                }
+            }
+        }
+        if(with_header) {
+            // the headings stay at the top of what is seen
+            band := c.over(head);
+            band.fill(0, first, c.width, 1, null);
+            for(pass : long = 0; pass < 2; pass++) {
+                left : long = 0;
+                for(i : long = 0; i < headings.size(); i++) {
+                    column := headings.at(i);
+                    stays : bool = i < pinned && scroll_x > 0;
+                    if(stays == (pass == 1)) {
+                        at_x : long = left;
+                        if(stays) { at_x = left + scroll_x; band.fill(at_x, first, column.wide + 2, 1, null); }
+                        words := column.words;
+                        if(sorted_by == i) { if(sorted_down) { words = words + " ▼"; } else { words = words + " ▲"; } }
+                        band.line(at_x + 1, first, fitted(words, column.wide, column.lean).render_segments(""));
+                    }
+                    left += column.wide + 2;
+                }
+            }
+        }
+    }
+
+    override def on_key(e: key_event) {
+        page : long = content_tall - header_rows();
+        if(page < 1) { page = 1; }
+        if(e.key == "up") { move_cursor(at_row - 1, at_column); e.stop(); }
+        else if(e.key == "down") { move_cursor(at_row + 1, at_column); e.stop(); }
+        else if(e.key == "pageup") { move_cursor(at_row - page, at_column); e.stop(); }
+        else if(e.key == "pagedown") { move_cursor(at_row + page, at_column); e.stop(); }
+        else if(e.key == "home") { move_cursor(0, at_column); e.stop(); }
+        else if(e.key == "end") { move_cursor(lines.size() - 1, at_column); e.stop(); }
+        else if(e.key == "left") { if(cursor_kind == "cell") { move_cursor(at_row, at_column - 1); } else { scroll_by(-4, 0); } e.stop(); }
+        else if(e.key == "right") { if(cursor_kind == "cell") { move_cursor(at_row, at_column + 1); } else { scroll_by(4, 0); } e.stop(); }
+        else if(e.key == "enter") { select(); e.stop(); }
+        else { base->on_key(e); }
+    }
+
+    override def on_click(e: mouse_event) {
+        measure();
+        line : long = e.y - (content_y - y);
+        column_x : long = e.x - (content_x - x) + scroll_x;
+        column : long = -1;
+        left : long = 0;
+        for(i : long = 0; i < headings.size(); i++) {
+            if(column_x >= left && column_x < left + headings.at(i).wide + 2) { column = i; break; }
+            left += headings.at(i).wide + 2;
+        }
+        if(with_header && line == 0) {
+            if(column >= 0) { sort(column); }
+            e.stop();
+            return;
+        }
+        row : long = line + scroll_y - header_rows();
+        if(row >= 0 && row < lines.size()) {
+            if(column < 0) { column = at_column; }
+            move_cursor(row, column);
+            select();
+        }
+        e.stop();
+    }
+}
+
+/** One entry of a tree_view: its words, the entries under it, and whether they show. */
+class tree_node {
+    words : string = "";
+    children := new list<tree_node>();
+    above : tree_node? = null;
+    is_open : bool = false;
+    /** true for an entry that can be opened although nothing is under it yet (its entries are added when it opens) */
+    opens : bool = false;
+    /** anything the program wants to keep with the entry */
+    data : object? = null;
+    protected depth : long = 0;
+
+    tree_node(words: string) {
+        self->words = words;
+    }
+
+    /** adds an entry under this one and gives it back */
+    def add(words: string) : tree_node {
+        made := new tree_node(words);
+        made.above = self;
+        children.add(made);
+        return made;
+    }
+
+    /** an entry that can be opened; the program adds what is under it when the tree says it was opened */
+    def add_folder(words: string) : tree_node {
+        made := add(words);
+        made.opens = true;
+        return made;
+    }
+
+    def is_leaf() : bool { return children.is_empty() && !opens; }
+    /** keeps `value` with the entry */
+    def keep(value: object?) : self { data = value; return self; }
+    /** shown open */
+    def opened() : self { is_open = true; return self; }
+    /** takes every entry under this one out */
+    def clear() : self { children.clear(); return self; }
+
+    /** the words of this entry and the ones above it, joined by "/" */
+    def path() : string {
+        if(above == null) { return words; }
+        return above!!.path() + "/" + words;
+    }
+}
+
+/**
+ * A tree to move through: entries that open and close.
+ *
+ *     tree_view("project") {
+ *         node("src") { node("main.sharp"); node("tools.sharp"); };
+ *         node("README.md");
+ *     }.id("files").when_selected { n -> open(n.path()); };
+ *
+ *     t := app.one<tree_view>("files");
+ *     t.root.add("docs").add("guide.md");   t.changed();           // built by hand
+ *
+ * Up and down move the cursor; right opens an entry (or goes into it), left closes it (or goes to the one above);
+ * Enter or Space open and close an entry, and pick one; a click does the same. hide_root() leaves the first entry out.
+ * It sends "tree_view.selected", "tree_view.opened" and "tree_view.closed" (`text` is the entry's words, `data` the
+ * entry). (The package's `tree` prints a tree outside an app; this is the one to work in.)
+ */
+class tree_view base widget {
+    root : tree_node;
+    protected shows_root : bool = true;
+    protected at : long = 0;
+    protected seen := new list<tree_node>();
+    protected selected_actions := new list<(tree_node)()>();
+    protected opened_actions := new list<(tree_node)()>();
+
+    /** the entries being filled by blocks: node() adds to the last one */
+    static filling := new list<tree_node>();
+
+    init { kind("tree_view"); focusable = true; }
+
+    tree_view(words: string) {
+        root = new tree_node(words);
+        root.is_open = true;
+    }
+
+    def hide_root() : self { shows_root = false; changed(); return self; }
+    def when_selected(action: (tree_node)()) : self { selected_actions.add(action); return self; }
+    /** runs `action` when an entry is opened (the place to add what is under a folder) */
+    def when_opened(action: (tree_node)()) : self { opened_actions.add(action); return self; }
+
+    /** the entries were changed by hand: the tree is laid out again */
+    def changed() : self {
+        gather();
+        if(at >= seen.size()) { at = seen.size() - 1; }
+        if(at < 0) { at = 0; }
+        relayout();
+        return self;
+    }
+
+    private def gather() {
+        seen.clear();
+        if(shows_root) { walk_into(root, 0); }
+        else { foreach(child in root.children) { walk_into(child, 0); } }
+    }
+
+    private def walk_into(n: tree_node, depth: long) {
+        n.depth = depth;
+        seen.add(n);
+        if(n.is_open) { foreach(child in n.children) { walk_into(child, depth + 1); } }
+    }
+
+    /** the entry under the cursor, or null */
+    def highlighted() : tree_node? {
+        if(at < 0 || at >= seen.size()) { return null; }
+        return seen.at(at);
+    }
+
+    override def on_mount() { gather(); }
+
+    override def content_width() : long {
+        gather();
+        widest : long = 0;
+        foreach(n in seen) {
+            size : long = n.depth * 2 + 2 + markup.parse(n.words).cell_len();
+            if(size > widest) { widest = size; }
+        }
+        return widest;
+    }
+
+    override def content_height(wide: long) : long {
+        gather();
+        return seen.size();
+    }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        cursor := style.of_background(colors.color("primary")).color(theme.text_on(colors.color("primary")));
+        if(!has_focus()) { cursor = style.of_background(colors.color("surface-lighten-3")); }
+        guide := style.of_color(colors.color("text-disabled"));
+        last : long = c.last_seen();
+        for(row : long = c.first_seen(); row <= last && row < seen.size(); row++) {
+            n := seen.at(row);
+            line := c;
+            if(row == at) { line = c.over(cursor); line.fill(0, row, c.width, 1, null); }
+            for(level : long = 0; level < n.depth; level++) { c.text(level * 2, row, "│", guide); }
+            mark := "  ";
+            if(!n.is_leaf()) { if(n.is_open) { mark = "▼ "; } else { mark = "▶ "; } }
+            left : long = n.depth * 2;
+            line.text(left, row, mark, null);
+            line.line(left + 2, row, markup.parse(n.words).render_segments(""));
+        }
+    }
+
+    private def move(to: long) {
+        if(seen.is_empty()) { return; }
+        if(to < 0) { to = 0; }
+        if(to >= seen.size()) { to = seen.size() - 1; }
+        at = to;
+        if(at < scroll_y) { scroll_to(scroll_x, at); }
+        else if(content_tall > 0 && at >= scroll_y + content_tall) { scroll_to(scroll_x, at - content_tall + 1); }
+        refresh();
+    }
+
+    /** opens an entry: what is under it shows */
+    def open(n: tree_node) : self {
+        if(n.is_leaf() || n.is_open) { return self; }
+        n.is_open = true;
+        foreach(action in opened_actions) { action(n); }
+        opened := new message(kind() + ".opened", self);
+        opened.text = n.words;
+        opened.data = n;
+        deliver(opened);
+        changed();
+        return self;
+    }
+
+    def close(n: tree_node) : self {
+        if(!n.is_open) { return self; }
+        n.is_open = false;
+        closed := new message(kind() + ".closed", self);
+        closed.text = n.words;
+        closed.data = n;
+        deliver(closed);
+        changed();
+        return self;
+    }
+
+    private def pick(n: tree_node) {
+        foreach(action in selected_actions) { action(n); }
+        picked := new message(kind() + ".selected", self);
+        picked.text = n.words;
+        picked.data = n;
+        deliver(picked);
+    }
+
+    private def press(n: tree_node) {
+        if(!n.is_leaf()) { if(n.is_open) { close(n); } else { open(n); } }
+        pick(n);
+    }
+
+    override def on_key(e: key_event) {
+        n := highlighted();
+        if(e.key == "up") { move(at - 1); e.stop(); }
+        else if(e.key == "down") { move(at + 1); e.stop(); }
+        else if(e.key == "home") { move(0); e.stop(); }
+        else if(e.key == "end") { move(seen.size() - 1); e.stop(); }
+        else if(e.key == "pageup") { move(at - max_of(content_tall, 1)); e.stop(); }
+        else if(e.key == "pagedown") { move(at + max_of(content_tall, 1)); e.stop(); }
+        else if(n == null) { base->on_key(e); }
+        else if(e.key == "right") {
+            if(!n!!.is_leaf() && !n!!.is_open) { open(n!!); } else if(n!!.is_open && n!!.children.is_not_empty()) { move(at + 1); }
+            e.stop();
+        }
+        else if(e.key == "left") {
+            if(n!!.is_open && !n!!.is_leaf()) { close(n!!); }
+            else if(n!!.above != null) { move(seen.index_of(n!!.above!!)); }
+            e.stop();
+        }
+        else if(e.key == "enter" || e.key == "space") { press(n!!); e.stop(); }
+        else { base->on_key(e); }
+    }
+
+    private static def max_of(a: long, b: long) : long { if(a > b) { return a; } return b; }
+
+    override def on_click(e: mouse_event) {
+        row : long = e.y - (content_y - y) + scroll_y;
+        if(row >= 0 && row < seen.size()) {
+            move(row);
+            press(seen.at(row));
+        }
+        e.stop();
+    }
+}
+
+/**
+ * The folders and files under a folder, as a tree: directory_tree("src"). A folder's content is read when it is
+ * opened. Picking a file runs when_file { path -> ... } and sends "directory_tree.file" (`text` is the path);
+ * hidden() also shows the files whose names start with a dot.
+ */
+class directory_tree base tree_view {
+    protected with_hidden : bool = false;
+    protected file_actions := new list<(string)()>();
+
+    init { kind("directory_tree"); }
+
+    directory_tree(folder: string) -> base(folder) {
+        root.keep(folder);
+        root.opens = true;
+        root.is_open = false;
+        when_opened { n -> fill(n); };
+        when_selected { n ->
+            if(n.is_leaf() && n.data != null) {
+                where := n.data!! as string;
+                foreach(action in file_actions) { action(where); }
+                post("file", where, 0);
+            }
+        };
+    }
+
+    def hidden() : self { with_hidden = true; return self; }
+    def when_file(action: (string)()) : self { file_actions.add(action); return self; }
+
+    override def on_mount() {
+        open(root);
+    }
+
+    private def fill(n: tree_node) {
+        if(n.children.is_not_empty() || n.data == null) { return; }
+        folder := new file(n.data!! as string);
+        folders := new list<file>();
+        files := new list<file>();
+        try {
+            foreach(found in folder.list_files()) {
+                if(!with_hidden && io_strings.starts_with(found.name(), ".")) { continue; }
+                if(found.is_directory()) { folders.add(found); } else { files.add(found); }
+            }
+        } catch(e: exception) { return; }
+        folders.sort_by_text { it.name().to_lower() };
+        files.sort_by_text { it.name().to_lower() };
+        foreach(found in folders) { n.add_folder(found.name()).keep(found.path); }
+        foreach(found in files) { n.add(found.name()).keep(found.path); }
+    }
+}
+
+// ==================================================================== the words
+
+/** a table to move through; give it columns(...) and add_row(...) */
+@suppress("W1001")
+def data_table() : data_table { return add<data_table>(new data_table()); }
+
+/** a tree to move through, with the entries the block names with node(...) */
+@suppress("W1001")
+def tree_view(words: string, block: ()()) : tree_view {
+    made := new tree_view(words);
+    tree_view.filling.add(made.root);
+    try { block(); } finally { tree_view.filling.pop_last(); }
+    return add<tree_view>(made);
+}
+/** a tree to fill by hand: t.root.add(...) */
+@suppress("W1001")
+def tree_view(words: string) : tree_view { return add<tree_view>(new tree_view(words)); }
+
+/** an entry of the tree being filled */
+def node(words: string) : tree_node {
+    if(tree_view.filling.is_empty()) { throw new illegal_state_exception("node(...) belongs inside the block of a tree_view"); }
+    return tree_view.filling.last().add(words);
+}
+/** an entry with the entries of the block under it */
+def node(words: string, block: ()()) : tree_node {
+    made := node(words);
+    tree_view.filling.add(made);
+    try { block(); } finally { tree_view.filling.pop_last(); }
+    return made;
+}
+
+/** the folders and files under `folder`, as a tree */
+@suppress("W1001")
+def directory_tree(folder: string) : directory_tree { return add<directory_tree>(new directory_tree(folder)); }

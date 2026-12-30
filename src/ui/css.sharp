@@ -1,0 +1,300 @@
+mod terminal;
+
+import ( std.io )
+
+/** A style sheet that cannot be read: the message says what is wrong and on which line. */
+class css_exception base exception {
+    css_exception(message: string) -> base(message) { }
+}
+
+/** One part of a selector between spaces: `button`, `#save`, `.primary`, `button.primary:hover`, `*`. */
+class css_part {
+    /** the kind of widget ("button"), or "" for any */
+    kind : string = "";
+    /** the id after `#`, or "" */
+    id : string = "";
+    classes := new list<string>();
+    pseudos := new list<string>();
+    /** true when this part must be the direct child of the part before it (`a > b`) */
+    child_of_previous : bool = false;
+
+    def matches(w: widget) : bool {
+        if(kind.size() > 0 && !w.is_kind(kind)) { return false; }
+        if(id.size() > 0 && w.id_name != id) { return false; }
+        foreach(c in classes) { if(!w.has_class(c)) { return false; } }
+        foreach(p in pseudos) { if(!w.in_state(p)) { return false; } }
+        return true;
+    }
+}
+
+/** One selector: its parts from the outermost widget to the one it styles. */
+class css_selector {
+    parts := new list<css_part>();
+    /** how specific it is: ids count most, then classes and states, then kinds */
+    weight : long = 0;
+
+    /** does the selector pick `w`? */
+    def matches(w: widget) : bool {
+        return matches_from(parts.size() - 1, w);
+    }
+
+    private def matches_from(index: long, w: widget) : bool {
+        part := parts.at(index);
+        if(!part.matches(w)) { return false; }
+        if(index == 0) { return true; }
+        above : widget? = w.parent;
+        if(part.child_of_previous) {
+            if(above == null) { return false; }
+            return matches_from(index - 1, above!!);
+        }
+        while(above != null) {
+            if(matches_from(index - 1, above!!)) { return true; }
+            above = above!!.parent;
+        }
+        return false;
+    }
+
+    /** the kind of widget its last part names, or "" */
+    def last_kind() : string {
+        return parts.last().kind;
+    }
+}
+
+/** One rule of a style sheet: selectors and the declarations they give. */
+class css_rule {
+    selectors := new list<css_selector>();
+    names := new list<string>();
+    values := new list<string>();
+}
+
+/** A selector of a rule that matched a widget, for putting the matches in order. */
+class css_match {
+    rule : css_rule;
+    selector : css_selector;
+    weight : long = 0;
+    order : long = 0;
+
+    css_match(rule: css_rule, selector: css_selector, order: long) {
+        self->rule = rule;
+        self->selector = selector;
+        self->weight = selector.weight;
+        self->order = order;
+    }
+}
+
+/**
+ * Style rules in the language of style sheets: selectors, and declarations in braces.
+ *
+ *     sheet := new stylesheet();
+ *     sheet.add(`
+ *         $gap: 1;
+ *         button { width: 16; margin: 0 $gap; }
+ *         button.primary { background: $primary; }
+ *         #sidebar > label:hover { text-style: bold underline; }
+ *         dialog {
+ *             align: center middle;
+ *             & > vertical { border: round $primary; padding: 1 2; }
+ *         }
+ *     `);
+ *
+ * A selector names a kind of widget (`button`), an id (`#save`), a class (`.primary`), a state (`:hover`, `:focus`,
+ * `:focus-within`, `:disabled`, `:enabled`, `:dark`, `:light`, `:first-child`, `:last-child`, `:even`, `:odd`,
+ * `:empty`), `*` for any widget, or several of these written together; parts separated by a space pick a widget
+ * anywhere inside the one before, `>` a direct child; a comma separates selectors that share the declarations.
+ * A rule inside a rule applies inside the outer one, and `&` stands for the outer selector. `$name: value;` outside
+ * every rule defines a variable; `$name` in a value is replaced by it, or by the theme's colour of that name.
+ * Later rules win over earlier ones, more specific selectors over less specific ones. A sheet that cannot be read
+ * throws css_exception. An app's sheet is given with app.css(text); the properties are listed at class styling.
+ */
+class stylesheet {
+    rules := new list<css_rule>();
+    variables := new hash_map<string, string>();
+    // the rules by the kind of widget their last part names ("" for the rules that name none)
+    private by_kind := new hash_map<string, list<css_match> >();
+    private count : long = 0;
+
+    /** reads more rules into the sheet */
+    def add(text: string) : self {
+        parse_block(new list<string>(), without_comments(text), true);
+        return self;
+    }
+
+    private static def without_comments(text: string) : string {
+        made := text;
+        while(true) {
+            from : long = made.index_of("/*");
+            if(from < 0) { break; }
+            to : long = made.index_of("*/", (from + 2) as int);
+            if(to < 0) { made = made.substring(0, from); break; }
+            made = made.substring(0, from) + " " + made.substring(to + 2);
+        }
+        return made;
+    }
+
+    /** the position of the `}` that closes the block opened just before `from` */
+    private static def closing(text: string, from: long) : long {
+        depth : long = 1;
+        n : long = text.size();
+        for(i : long = from; i < n; i++) {
+            c : long = text.at(i);
+            if(c == '{') { depth++; }
+            else if(c == '}') { depth--; if(depth == 0) { return i; } }
+        }
+        throw new css_exception("style sheet: a { is never closed");
+    }
+
+    private def parse_block(outer: list<string>, body: string, top: bool) {
+        rule : css_rule? = null;
+        at : long = 0;
+        n : long = body.size();
+        while(at < n) {
+            semicolon : long = body.index_of(";", at as int);
+            brace : long = body.index_of("{", at as int);
+            if(brace >= 0 && (semicolon < 0 || brace < semicolon)) {
+                // a rule (at the top) or a rule inside a rule
+                selector_text := body.substring(at, brace).trim();
+                end : long = closing(body, brace + 1);
+                inner := body.substring(brace + 1, end);
+                parse_block(combined(outer, selector_text), inner, false);
+                at = end + 1;
+                continue;
+            }
+            piece := "";
+            if(semicolon < 0) { piece = body.substring(at).trim(); at = n; }
+            else { piece = body.substring(at, semicolon).trim(); at = semicolon + 1; }
+            if(piece.size() == 0) { continue; }
+            colon : long = piece.index_of(":");
+            if(colon <= 0) { throw new css_exception("style sheet: \"" + piece + "\" is not a declaration (name: value;)"); }
+            name := piece.substring(0, colon).trim();
+            value := piece.substring(colon + 1).trim();
+            if(io_strings.starts_with(name, "$")) {
+                variables.put(name.substring(1), value);
+                continue;
+            }
+            if(top) { throw new css_exception("style sheet: the declaration \"" + piece + "\" is outside every rule"); }
+            if(rule == null) {
+                rule = new css_rule();
+                foreach(written in outer) { rule!!.selectors.add(parse_selector(written)); }
+                add_rule(rule!!);
+            }
+            rule!!.names.add(name);
+            rule!!.values.add(value);
+        }
+    }
+
+    /** the selectors of a rule written inside a rule with the selectors `outer` */
+    private static def combined(outer: list<string>, written: string) : list<string> {
+        made := new list<string>();
+        if(written.size() == 0) { throw new css_exception("style sheet: a { has no selector in front of it"); }
+        foreach(one in written.split(",")) {
+            inner := one.trim();
+            if(inner.size() == 0) { continue; }
+            if(outer.size() == 0) { made.add(inner); continue; }
+            foreach(above in outer) {
+                if(inner.contains("&")) { made.add(inner.replace_all("&", above)); }
+                else { made.add(above + " " + inner); }
+            }
+        }
+        return made;
+    }
+
+    private def add_rule(rule: css_rule) {
+        rules.add(rule);
+        foreach(selector in rule.selectors) {
+            kind := selector.last_kind();
+            found := by_kind.at(kind);
+            if(found == null) {
+                found = new list<css_match>();
+                by_kind.put(kind, found!!);
+            }
+            found!!.add(new css_match(rule, selector, count));
+            count++;
+        }
+    }
+
+    private static def is_name_char(c: long) : bool {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    }
+
+    /** reads one selector ("dialog > vertical button.primary:hover") */
+    static def parse_selector(written: string) : css_selector {
+        made := new css_selector();
+        n : long = written.size();
+        at : long = 0;
+        child : bool = false;
+        while(at < n) {
+            c : long = written.at(at);
+            if(c == ' ' || c == '\t' || c == '\n' || c == '\r') { at++; continue; }
+            if(c == '>') { child = true; at++; continue; }
+            part := new css_part();
+            part.child_of_previous = child;
+            child = false;
+            start : long = at;
+            while(at < n) {
+                c = written.at(at);
+                if(c == '*') { at++; continue; }
+                if(c == '#' || c == '.' || c == ':') {
+                    from : long = at + 1;
+                    at = from;
+                    while(at < n && is_name_char(written.at(at))) { at++; }
+                    word := written.substring(from, at);
+                    if(word.size() == 0) { throw new css_exception("style sheet: a name is missing in the selector \"" + written + "\""); }
+                    if(c == '#') { part.id = word; made.weight += 10000; }
+                    else if(c == '.') { part.classes.add(word); made.weight += 100; }
+                    else { part.pseudos.add(word); made.weight += 100; }
+                    continue;
+                }
+                if(is_name_char(c)) {
+                    from : long = at;
+                    while(at < n && is_name_char(written.at(at))) { at++; }
+                    part.kind = written.substring(from, at).to_lower();
+                    made.weight += 1;
+                    continue;
+                }
+                break;
+            }
+            if(at == start) { throw new css_exception("style sheet: the selector \"" + written + "\" cannot be read"); }
+            made.parts.add(part);
+        }
+        if(made.parts.size() == 0) { throw new css_exception("style sheet: an empty selector"); }
+        return made;
+    }
+
+    /** `value` with every `$name` the sheet defines replaced by its value (names it does not define stay) */
+    def with_variables(value: string) : string {
+        if(!value.contains("$")) { return value; }
+        made := value;
+        for(round : long = 0; round < 8; round++) {
+            at : long = made.index_of("$");
+            changed : bool = false;
+            while(at >= 0) {
+                end : long = at + 1;
+                while(end < made.size() && is_name_char(made.at(end))) { end++; }
+                name := made.substring(at + 1, end);
+                defined := variables.at(name);
+                if(defined != null) {
+                    made = made.substring(0, at) + defined!! + made.substring(end);
+                    changed = true;
+                    at = made.index_of("$", (at + defined!!.size()) as int);
+                } else {
+                    at = made.index_of("$", end as int);
+                }
+            }
+            if(!changed) { break; }
+        }
+        return made;
+    }
+
+    /** the rules that pick `w`, the weakest first; `into` gets them */
+    def collect(w: widget, into: list<css_match>) {
+        foreach(kind in w.kinds) { collect_from(by_kind.at(kind), w, into); }
+        collect_from(by_kind.at(""), w, into);
+    }
+
+    private def collect_from(candidates: list<css_match>?, w: widget, into: list<css_match>) {
+        if(candidates == null) { return; }
+        foreach(candidate in candidates!!) {
+            if(candidate.selector.matches(w)) { into.add(candidate); }
+        }
+    }
+}

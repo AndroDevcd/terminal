@@ -1,0 +1,572 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * Gives every widget its place. A widget's children are laid out inside its content room by the widget's `layout`:
+ *
+ *     vertical      one under the other (the default)
+ *     horizontal    side by side
+ *     grid          in the cells of a grid of `grid-size` columns
+ *
+ * A child's width and height come from its look: a number of cells, a share of the room ("50%"), a share of what is
+ * left over ("1fr"), or what its content needs ("auto"). Children with `dock` are put against an edge first and the
+ * others get what remains; margins keep children apart (between two children the larger margin counts, not the sum);
+ * `align` moves the children as a group when room is left; a widget whose content is larger than its room and whose
+ * `overflow` is "auto" or "scroll" gets scrollbars and can be scrolled. Children of a later `layer` are laid out on
+ * their own and painted over the others. Everything is static; an app calls arrange() for its screens.
+ */
+class layout_engine {
+    /** the size of the screen, for the units vw and vh */
+    static view_wide : long = 80;
+    static view_tall : long = 24;
+
+    private static def max_of(a: long, b: long) : long { if(a > b) { return a; } return b; }
+    private static def min_of(a: long, b: long) : long { if(a < b) { return a; } return b; }
+
+    private static def clamp_width(c: widget, value: long, room: long, room_tall: long) : long {
+        look := c.look;
+        if(look.max_width != null && !look.max_width!!.is_auto()) {
+            most : long = look.max_width!!.cells_of(room, room, room_tall, view_wide, view_tall);
+            if(value > most) { value = most; }
+        }
+        if(look.min_width != null && !look.min_width!!.is_auto()) {
+            least : long = look.min_width!!.cells_of(room, room, room_tall, view_wide, view_tall);
+            if(value < least) { value = least; }
+        }
+        if(value < 0) { value = 0; }
+        return value;
+    }
+
+    private static def clamp_height(c: widget, value: long, room: long, room_wide: long) : long {
+        look := c.look;
+        if(look.max_height != null && !look.max_height!!.is_auto()) {
+            most : long = look.max_height!!.cells_of(room, room_wide, room, view_wide, view_tall);
+            if(value > most) { value = most; }
+        }
+        if(look.min_height != null && !look.min_height!!.is_auto()) {
+            least : long = look.min_height!!.cells_of(room, room_wide, room, view_wide, view_tall);
+            if(value < least) { value = least; }
+        }
+        if(value < 0) { value = 0; }
+        return value;
+    }
+
+    /** the width `c` wants by itself, border and padding included */
+    static def natural_width(c: widget) : long {
+        return c.content_width() + c.look.chrome_width();
+    }
+
+    /** the height `c` wants when it is `wide` cells wide, border and padding included */
+    static def natural_height(c: widget, wide: long) : long {
+        inner : long = wide - c.look.chrome_width();
+        if(inner < 0) { inner = 0; }
+        tall : long = c.content_height(inner) + c.look.chrome_height();
+        // a widget that will need a scrollbar along its bottom is that much taller
+        if(c.children.is_empty() && c.look.scrollbar_size_x > 0
+            && (c.look.overflow_x == "scroll" || (c.look.overflow_x == "auto" && c.content_width() > inner))) {
+            tall += c.look.scrollbar_size_x;
+        }
+        return tall;
+    }
+
+    /**
+     * The width of `c` in a room `room` wide: its own when it says cells or a share, what its content needs for
+     * auto (never more than the room when `fit`), all of the room (less its margins) for fr.
+     */
+    private static def width_in(c: widget, room: long, room_tall: long, fit: bool) : long {
+        look := c.look;
+        margins : long = look.margin_left + look.margin_right;
+        value : long = 0;
+        if(look.width.is_fraction() && room > 0) { value = room - margins; }
+        else if(look.width.is_auto() || look.width.is_fraction()) {
+            value = natural_width(c);
+            if(fit && room > 0 && value > room - margins) { value = room - margins; }
+        }
+        else { value = look.width.cells_of(room, room, room_tall, view_wide, view_tall); }
+        return clamp_width(c, value, room, room_tall);
+    }
+
+    /** the height of `c`, `wide` cells wide, in a room `room` tall (for fr: all of the room less its margins) */
+    private static def height_in(c: widget, wide: long, room: long, room_wide: long) : long {
+        look := c.look;
+        value : long = 0;
+        if(look.height.is_fraction()) { value = room - look.margin_top - look.margin_bottom; }
+        else if(look.height.is_auto()) { value = natural_height(c, wide); }
+        else { value = look.height.cells_of(room, room_wide, room, view_wide, view_tall); }
+        return clamp_height(c, value, room, room_wide);
+    }
+
+    private static def flowing(w: widget) : list<widget> {
+        made := new list<widget>();
+        foreach(child in w.children) {
+            if(child.look.display && child.look.dock.size() == 0 && child.look.layer.size() == 0) { made.add(child); }
+        }
+        return made;
+    }
+
+    // ------------------------------------------------------------------------------------------ measuring
+
+    /** the width the children of `w` need (what an auto width comes to, without border and padding) */
+    static def children_width(w: widget) : long {
+        flow := flowing(w);
+        total : long = 0;
+        if(w.look.layout == "horizontal") {
+            gap : long = 0;
+            first : bool = true;
+            foreach(c in flow) {
+                if(first) { total += c.look.margin_left; } else { total += max_of(gap, c.look.margin_left); }
+                total += width_in(c, 0, 0, false);
+                gap = c.look.margin_right;
+                first = false;
+            }
+            total += gap;
+        } else if(w.look.layout == "grid") {
+            columns : long = max_of(w.look.grid_columns, 1);
+            widest : long = 0;
+            foreach(c in flow) { widest = max_of(widest, width_in(c, 0, 0, false) + c.look.margin_left + c.look.margin_right); }
+            total = widest * columns + w.look.grid_gutter_x * (columns - 1);
+        } else {
+            foreach(c in flow) { total = max_of(total, width_in(c, 0, 0, false) + c.look.margin_left + c.look.margin_right); }
+        }
+        foreach(c in w.children) {
+            if(c.look.display && (c.look.dock == "left" || c.look.dock == "right")) { total += width_in(c, 0, 0, false); }
+            else if(c.look.display && c.look.dock.size() > 0) { total = max_of(total, natural_width(c)); }
+        }
+        return total;
+    }
+
+    /** the height the children of `w` need when `w`'s content is `wide` cells wide */
+    static def children_height(w: widget, wide: long) : long {
+        flow := flowing(w);
+        total : long = 0;
+        docked_tall : long = 0;
+        foreach(c in w.children) {
+            if(!c.look.display) { continue; }
+            if(c.look.dock == "top" || c.look.dock == "bottom") { docked_tall += height_in(c, width_in(c, wide, 0, true), 0, wide) + c.look.margin_top + c.look.margin_bottom; }
+            else if(c.look.dock == "left" || c.look.dock == "right") { wide -= width_in(c, wide, 0, true); }
+        }
+        if(wide < 0) { wide = 0; }
+        if(w.look.layout == "horizontal") {
+            widths := horizontal_widths(flow, wide, 0);
+            for(i : long = 0; i < flow.size(); i++) {
+                c := flow.at(i);
+                total = max_of(total, measured_height(c, widths[i]) + c.look.margin_top + c.look.margin_bottom);
+            }
+        } else if(w.look.layout == "grid") {
+            columns : long = max_of(w.look.grid_columns, 1);
+            sizes := grid_columns(w, flow, wide);
+            row_tall : long = 0;
+            column : long = 0;
+            rows : long = 0;
+            foreach(c in flow) {
+                span : long = min_of(c.look.column_span, columns);
+                if(column + span > columns) { total += row_tall; rows++; row_tall = 0; column = 0; }
+                cell_wide : long = w.look.grid_gutter_x * (span - 1);
+                for(k : long = 0; k < span; k++) { cell_wide += sizes[column + k]; }
+                row_tall = max_of(row_tall, measured_height(c, cell_wide - c.look.margin_left - c.look.margin_right) + c.look.margin_top + c.look.margin_bottom);
+                column += span;
+            }
+            if(column > 0) { total += row_tall; rows++; }
+            if(rows > 1) { total += w.look.grid_gutter_y * (rows - 1); }
+        } else {
+            gap : long = 0;
+            first : bool = true;
+            foreach(c in flow) {
+                if(first) { total += c.look.margin_top; } else { total += max_of(gap, c.look.margin_top); }
+                total += measured_height(c, width_in(c, wide, 0, true));
+                gap = c.look.margin_bottom;
+                first = false;
+            }
+            total += gap;
+        }
+        return total + docked_tall;
+    }
+
+    /** the height of `c` when nothing says how tall its room is: fr counts as auto */
+    private static def measured_height(c: widget, wide: long) : long {
+        look := c.look;
+        value : long = 0;
+        if(look.height.is_fraction() || look.height.is_auto() || look.height.kind == extent.percent) { value = natural_height(c, wide); }
+        else { value = look.height.cells_of(0, 0, 0, view_wide, view_tall); }
+        return clamp_height(c, value, 0, 0);
+    }
+
+    // ------------------------------------------------------------------------------------------ placing
+
+    /** the widths of children laid side by side in a room `room` wide and `room_tall` tall */
+    private static def horizontal_widths(flow: list<widget>, room: long, room_tall: long) : long[] {
+        n : long = flow.size();
+        widths := new long[n];
+        used : long = 0;
+        shares : double = 0;
+        gap : long = 0;
+        for(i : long = 0; i < n; i++) {
+            c := flow.at(i);
+            if(i == 0) { used += c.look.margin_left; } else { used += max_of(gap, c.look.margin_left); }
+            gap = c.look.margin_right;
+            if(c.look.width.is_fraction()) { shares += c.look.width.amount; continue; }
+            widths[i] = width_in(c, room, room_tall, false);
+            used += widths[i];
+        }
+        used += gap;
+        left : long = room - used;
+        if(left < 0) { left = 0; }
+        given : long = 0;
+        last : long = -1;
+        for(i : long = 0; i < n; i++) {
+            c := flow.at(i);
+            if(!c.look.width.is_fraction()) { continue; }
+            if(room <= 0) { widths[i] = clamp_width(c, natural_width(c), room, room_tall); continue; }
+            part : long = left * c.look.width.amount / shares;
+            widths[i] = clamp_width(c, part, room, room_tall);
+            given += widths[i];
+            last = i;
+        }
+        // what the rounding left over goes to the last one
+        if(last >= 0 && given < left) {
+            c := flow.at(last);
+            widths[last] = clamp_width(c, widths[last] + (left - given), room, room_tall);
+        }
+        return widths;
+    }
+
+    /** the widths of the columns of a grid in a room `room` wide */
+    private static def grid_columns(w: widget, flow: list<widget>, room: long) : long[] {
+        columns : long = max_of(w.look.grid_columns, 1);
+        sizes := new long[columns];
+        shares : double = 0;
+        used : long = w.look.grid_gutter_x * (columns - 1);
+        for(i : long = 0; i < columns; i++) {
+            size : extent = extent.fr(1);
+            if(w.look.grid_column_sizes.size() > 0) { size = w.look.grid_column_sizes.at(min_of(i, w.look.grid_column_sizes.size() - 1)); }
+            if(size.is_fraction()) { shares += size.amount; sizes[i] = -1; continue; }
+            if(size.is_auto()) {
+                widest : long = 0;
+                column : long = 0;
+                foreach(c in flow) {
+                    span : long = min_of(c.look.column_span, columns);
+                    if(column + span > columns) { column = 0; }
+                    if(column == i && span == 1) { widest = max_of(widest, natural_width(c) + c.look.margin_left + c.look.margin_right); }
+                    column = (column + span) % columns;
+                }
+                sizes[i] = widest;
+            } else { sizes[i] = size.cells_of(room, room, 0, view_wide, view_tall); }
+            used += sizes[i];
+        }
+        left : long = room - used;
+        if(left < 0) { left = 0; }
+        given : long = 0;
+        last : long = -1;
+        for(i : long = 0; i < columns; i++) {
+            if(sizes[i] >= 0) { continue; }
+            size : extent = extent.fr(1);
+            if(w.look.grid_column_sizes.size() > 0) { size = w.look.grid_column_sizes.at(min_of(i, w.look.grid_column_sizes.size() - 1)); }
+            sizes[i] = left * size.amount / shares;
+            given += sizes[i];
+            last = i;
+        }
+        if(last >= 0 && given < left) { sizes[last] += left - given; }
+        return sizes;
+    }
+
+    /** the children of `w` on the layer `layer` get their places in a room of `room_wide` by `room_tall`; the size of all of it comes back in `size` */
+    private static def place_layer(w: widget, layer: string, room_wide: long, room_tall: long, size: long[]) {
+        left : long = 0;
+        top : long = 0;
+        wide : long = room_wide;
+        tall : long = room_tall;
+        flow := new list<widget>();
+        foreach(c in w.children) {
+            if(!c.look.display || c.look.layer != layer) { continue; }
+            edge := c.look.dock;
+            if(edge.size() == 0) { flow.add(c); c.is_docked = false; continue; }
+            c.is_docked = true;
+            look := c.look;
+            if(edge == "top" || edge == "bottom") {
+                c.wide = width_in(c, wide, tall, true);
+                c.tall = height_in(c, c.wide, tall, wide);
+                if(look.height.is_fraction()) { c.tall = clamp_height(c, tall - look.margin_top - look.margin_bottom, tall, wide); }
+                c.rel_x = left + look.margin_left;
+                taken : long = c.tall + look.margin_top + look.margin_bottom;
+                if(edge == "top") { c.rel_y = top + look.margin_top; top += taken; }
+                else { c.rel_y = top + tall - c.tall - look.margin_bottom; }
+                tall -= taken;
+                if(tall < 0) { tall = 0; }
+            } else {
+                c.wide = width_in(c, wide, tall, true);
+                if(look.width.is_fraction()) { c.wide = clamp_width(c, natural_width(c), wide, tall); }
+                c.tall = height_in(c, c.wide, tall, wide);
+                c.rel_y = top + look.margin_top;
+                taken : long = c.wide + look.margin_left + look.margin_right;
+                if(edge == "left") { c.rel_x = left + look.margin_left; left += taken; }
+                else { c.rel_x = left + wide - c.wide - look.margin_right; }
+                wide -= taken;
+                if(wide < 0) { wide = 0; }
+            }
+        }
+        if(w.look.layout == "horizontal") { place_horizontal(w, flow, left, top, wide, tall, size); }
+        else if(w.look.layout == "grid") { place_grid(w, flow, left, top, wide, tall, size); }
+        else { place_vertical(w, flow, left, top, wide, tall, size); }
+    }
+
+    private static def shift(amount: long, how: string) : long {
+        if(amount <= 0) { return 0; }
+        if(how == "center" || how == "middle") { return amount / 2; }
+        if(how == "right" || how == "bottom") { return amount; }
+        return 0;
+    }
+
+    private static def place_vertical(w: widget, flow: list<widget>, left: long, top: long, wide: long, tall: long, size: long[]) {
+        n : long = flow.size();
+        used : long = 0;
+        shares : double = 0;
+        gap : long = 0;
+        for(i : long = 0; i < n; i++) {
+            c := flow.at(i);
+            c.wide = width_in(c, wide, tall, true);
+            if(i == 0) { used += c.look.margin_top; } else { used += max_of(gap, c.look.margin_top); }
+            gap = c.look.margin_bottom;
+            if(c.look.height.is_fraction()) { shares += c.look.height.amount; continue; }
+            c.tall = height_in(c, c.wide, tall, wide);
+            used += c.tall;
+        }
+        used += gap;
+        rest : long = tall - used;
+        if(rest < 0) { rest = 0; }
+        given : long = 0;
+        last : long = -1;
+        for(i : long = 0; i < n; i++) {
+            c := flow.at(i);
+            if(!c.look.height.is_fraction()) { continue; }
+            part : long = rest * c.look.height.amount / shares;
+            c.tall = clamp_height(c, part, tall, wide);
+            given += c.tall;
+            last = i;
+        }
+        if(last >= 0 && given < rest) {
+            c := flow.at(last);
+            c.tall = clamp_height(c, c.tall + (rest - given), tall, wide);
+        }
+        total : long = 0;
+        gap = 0;
+        for(i : long = 0; i < n; i++) {
+            c := flow.at(i);
+            if(i == 0) { total += c.look.margin_top; } else { total += max_of(gap, c.look.margin_top); }
+            total += c.tall;
+            gap = c.look.margin_bottom;
+        }
+        total += gap;
+        at : long = top + shift(tall - total, w.look.align_y);
+        gap = 0;
+        widest : long = 0;
+        for(i : long = 0; i < n; i++) {
+            c := flow.at(i);
+            if(i == 0) { at += c.look.margin_top; } else { at += max_of(gap, c.look.margin_top); }
+            c.rel_y = at;
+            outer : long = c.wide + c.look.margin_left + c.look.margin_right;
+            c.rel_x = left + c.look.margin_left + shift(wide - outer, w.look.align_x);
+            at += c.tall;
+            gap = c.look.margin_bottom;
+            widest = max_of(widest, c.rel_x + c.wide + c.look.margin_right);
+        }
+        size[0] = max_of(size[0], widest);
+        size[1] = max_of(size[1], top + total);
+    }
+
+    private static def place_horizontal(w: widget, flow: list<widget>, left: long, top: long, wide: long, tall: long, size: long[]) {
+        n : long = flow.size();
+        widths := horizontal_widths(flow, wide, tall);
+        total : long = 0;
+        gap : long = 0;
+        for(i : long = 0; i < n; i++) {
+            c := flow.at(i);
+            c.wide = widths[i];
+            c.tall = height_in(c, c.wide, tall, wide);
+            if(i == 0) { total += c.look.margin_left; } else { total += max_of(gap, c.look.margin_left); }
+            total += c.wide;
+            gap = c.look.margin_right;
+        }
+        total += gap;
+        at : long = left + shift(wide - total, w.look.align_x);
+        gap = 0;
+        tallest : long = 0;
+        for(i : long = 0; i < n; i++) {
+            c := flow.at(i);
+            if(i == 0) { at += c.look.margin_left; } else { at += max_of(gap, c.look.margin_left); }
+            c.rel_x = at;
+            outer : long = c.tall + c.look.margin_top + c.look.margin_bottom;
+            c.rel_y = top + c.look.margin_top + shift(tall - outer, w.look.align_y);
+            at += c.wide;
+            gap = c.look.margin_right;
+            tallest = max_of(tallest, c.rel_y + c.tall + c.look.margin_bottom);
+        }
+        size[0] = max_of(size[0], left + total);
+        size[1] = max_of(size[1], tallest);
+    }
+
+    private static def place_grid(w: widget, flow: list<widget>, left: long, top: long, wide: long, tall: long, size: long[]) {
+        columns : long = max_of(w.look.grid_columns, 1);
+        sizes := grid_columns(w, flow, wide);
+        // which cells each child takes
+        n : long = flow.size();
+        cell_column := new long[n];
+        cell_row := new long[n];
+        column : long = 0;
+        row : long = 0;
+        for(i : long = 0; i < n; i++) {
+            span : long = min_of(flow.at(i).look.column_span, columns);
+            if(column + span > columns) { column = 0; row++; }
+            cell_column[i] = column;
+            cell_row[i] = row;
+            column += span;
+            if(column >= columns) { column = 0; row++; }
+        }
+        rows : long = row;
+        if(column > 0) { rows++; }
+        if(w.look.grid_rows > rows) { rows = w.look.grid_rows; }
+        if(rows == 0) { return; }
+        // the heights of the rows
+        heights := new long[rows];
+        shares : double = 0;
+        used : long = w.look.grid_gutter_y * (rows - 1);
+        auto_tall : bool = w.look.height.is_auto();
+        for(r : long = 0; r < rows; r++) {
+            how : extent = extent.fr(1);
+            if(w.look.grid_row_sizes.size() > 0) { how = w.look.grid_row_sizes.at(min_of(r, w.look.grid_row_sizes.size() - 1)); }
+            else if(auto_tall) { how = extent.auto(); }
+            if(how.is_fraction()) { shares += how.amount; heights[r] = -1; continue; }
+            if(how.is_auto()) {
+                tallest : long = 0;
+                for(i : long = 0; i < n; i++) {
+                    if(cell_row[i] != r) { continue; }
+                    c := flow.at(i);
+                    span : long = min_of(c.look.column_span, columns);
+                    cell_wide : long = w.look.grid_gutter_x * (span - 1);
+                    for(k : long = 0; k < span; k++) { cell_wide += sizes[cell_column[i] + k]; }
+                    tallest = max_of(tallest, measured_height(c, cell_wide - c.look.margin_left - c.look.margin_right) + c.look.margin_top + c.look.margin_bottom);
+                }
+                heights[r] = tallest;
+            } else { heights[r] = how.cells_of(tall, wide, tall, view_wide, view_tall); }
+            used += heights[r];
+        }
+        rest : long = tall - used;
+        if(rest < 0) { rest = 0; }
+        given : long = 0;
+        last : long = -1;
+        for(r : long = 0; r < rows; r++) {
+            if(heights[r] >= 0) { continue; }
+            how : extent = extent.fr(1);
+            if(w.look.grid_row_sizes.size() > 0) { how = w.look.grid_row_sizes.at(min_of(r, w.look.grid_row_sizes.size() - 1)); }
+            heights[r] = rest * how.amount / shares;
+            given += heights[r];
+            last = r;
+        }
+        if(last >= 0 && given < rest) { heights[last] += rest - given; }
+        // the places
+        for(i : long = 0; i < n; i++) {
+            c := flow.at(i);
+            cell_x : long = left;
+            for(k : long = 0; k < cell_column[i]; k++) { cell_x += sizes[k] + w.look.grid_gutter_x; }
+            cell_y : long = top;
+            for(k : long = 0; k < cell_row[i]; k++) { cell_y += heights[k] + w.look.grid_gutter_y; }
+            span : long = min_of(c.look.column_span, columns);
+            cell_wide : long = w.look.grid_gutter_x * (span - 1);
+            for(k : long = 0; k < span; k++) { cell_wide += sizes[cell_column[i] + k]; }
+            down : long = min_of(c.look.row_span, rows - cell_row[i]);
+            cell_tall : long = w.look.grid_gutter_y * (down - 1);
+            for(k : long = 0; k < down; k++) { cell_tall += heights[cell_row[i] + k]; }
+            c.rel_x = cell_x + c.look.margin_left;
+            c.rel_y = cell_y + c.look.margin_top;
+            c.wide = clamp_width(c, cell_wide - c.look.margin_left - c.look.margin_right, wide, tall);
+            c.tall = clamp_height(c, cell_tall - c.look.margin_top - c.look.margin_bottom, tall, wide);
+            size[0] = max_of(size[0], cell_x + cell_wide);
+            size[1] = max_of(size[1], cell_y + cell_tall);
+        }
+    }
+
+    /**
+     * `w` has its place (x, y, wide, tall): its content room is worked out, its children get their places, and so
+     * on down the tree.
+     */
+    static def arrange(w: widget) {
+        look := w.look;
+        left_edge : long = look.padding_left;
+        top_edge : long = look.padding_top;
+        if(look.border_left.size() > 0) { left_edge++; }
+        if(look.border_top.size() > 0) { top_edge++; }
+        inner_wide : long = max_of(w.wide - look.chrome_width(), 0);
+        inner_tall : long = max_of(w.tall - look.chrome_height(), 0);
+
+        layers := new list<string>();
+        layers.add("");
+        foreach(c in w.children) {
+            if(c.look.display && !layers.contains(c.look.layer)) { layers.add(c.look.layer); }
+        }
+
+        bar_down : bool = false;
+        bar_across : bool = false;
+        room_wide : long = inner_wide;
+        room_tall : long = inner_tall;
+        size := new long[2];
+        for(round : long = 0; round < 3; round++) {
+            room_wide = inner_wide;
+            room_tall = inner_tall;
+            if(bar_down) { room_wide = max_of(inner_wide - look.scrollbar_size_y, 0); }
+            if(bar_across) { room_tall = max_of(inner_tall - look.scrollbar_size_x, 0); }
+            size[0] = 0;
+            size[1] = 0;
+            foreach(layer in layers) {
+                if(layer.size() == 0) { place_layer(w, layer, room_wide, room_tall, size); }
+                else {
+                    ignored := new long[2];
+                    place_layer(w, layer, room_wide, room_tall, ignored);
+                }
+            }
+            if(w.children.is_empty()) {
+                if(look.overflow_x != "hidden") { size[0] = w.content_width(); }
+                if(look.overflow_y != "hidden") { size[1] = w.content_height(room_wide); }
+            }
+            need_down : bool = look.scrollbar_size_y > 0 && (look.overflow_y == "scroll" || (look.overflow_y == "auto" && size[1] > room_tall));
+            need_across : bool = look.scrollbar_size_x > 0 && (look.overflow_x == "scroll" || (look.overflow_x == "auto" && size[0] > room_wide));
+            if((need_down || !bar_down) && (need_across || !bar_across) && need_down == bar_down && need_across == bar_across) { break; }
+            // a bar that was needed once stays: taking it away again could make it needed again
+            if(need_down) { bar_down = true; }
+            if(need_across) { bar_across = true; }
+            if(!need_down && !need_across) { break; }
+        }
+        w.bar_down = bar_down;
+        w.bar_across = bar_across;
+        w.content_x = w.x + left_edge;
+        w.content_y = w.y + top_edge;
+        w.content_wide = room_wide;
+        w.content_tall = room_tall;
+        w.virtual_wide = max_of(size[0], room_wide);
+        w.virtual_tall = max_of(size[1], room_tall);
+        if(look.overflow_y == "hidden") { w.scroll_y = 0; } else if(w.scroll_y > w.max_scroll_y() || w.stick_to_end) { w.scroll_y = w.max_scroll_y(); }
+        if(look.overflow_x == "hidden") { w.scroll_x = 0; } else if(w.scroll_x > w.max_scroll_x()) { w.scroll_x = w.max_scroll_x(); }
+
+        foreach(c in w.children) {
+            if(!c.look.display) { continue; }
+            before_wide : long = c.wide_before;
+            before_tall : long = c.tall_before;
+            c.x = w.content_x + c.rel_x;
+            c.y = w.content_y + c.rel_y;
+            if(!c.is_docked) { c.x -= w.scroll_x; c.y -= w.scroll_y; }
+            if(c.look.offset_x != null) { c.x += offset_of(c.look.offset_x!!, c.wide); }
+            if(c.look.offset_y != null) { c.y += offset_of(c.look.offset_y!!, c.tall); }
+            arrange(c);
+            if(c.wide != before_wide || c.tall != before_tall) {
+                c.wide_before = c.wide;
+                c.tall_before = c.tall;
+                c.on_resize();
+            }
+        }
+    }
+
+    private static def offset_of(by: extent, own: long) : long {
+        if(by.kind == extent.cell_count) { whole : long = by.amount; return whole; }
+        if(by.kind == extent.percent) { whole : long = own * by.amount / 100.0; return whole; }
+        return by.cells_of(own, own, own, view_wide, view_tall);
+    }
+}

@@ -1,0 +1,114 @@
+mod terminal;
+
+import ( std.io, std.time )
+
+/**
+ * Styles written into the text itself, in square brackets:
+ *
+ *     markup.parse("[bold]Done[/bold] in [green]3 s[/]")          a text: "Done" bold, "3 s" green
+ *     markup.parse("[bold red on white]ALERT[/]")                  everything style.parse reads
+ *     markup.parse("[$accent]new[/]")                              a colour of the running app's theme
+ *     markup.parse("[link=https://sharp-lang.org]the site[/]")     a link
+ *     markup.parse("a \\[b] c")                                    a backslash keeps a bracket as it is
+ *     markup.escape(user_text)                                     `user_text` with its brackets kept
+ *     markup.plain("[bold]Done[/]")                                "Done"
+ *
+ * `[/]` ends the style opened last, `[/name]` the one opened as `[name]`. What stands in brackets and is no style
+ * ("[1]", "[x, y]") stays as it is written. Labels, buttons and most widgets that show words read them this way;
+ * plain() on the widget switches it off. This is the markup of rich and Textual. Everything is static.
+ */
+class markup {
+    private static def look_of(words: string) : style? {
+        w := words.trim();
+        if(w.size() == 0) { return null; }
+        if(io_strings.starts_with(w, "link=")) { return style.of().link_to(w.substring(5)); }
+        if(io_strings.starts_with(w, "@")) { return style.of(); }
+        if(app.is_running()) {
+            // colours of the theme, by their names (accent, primary-darken-1; a $ in front is allowed): replaced by their values
+            colors := app.now().colors();
+            parts := new list<string>();
+            foreach(word in w.split_whitespace()) {
+                name := word;
+                if(io_strings.starts_with(name, "$")) { name = name.substring(1); }
+                found := colors.find(name);
+                if(found != null) {
+                    c := found!!.to_rgb();
+                    parts.add("rgb(" + c.red + "," + c.green + "," + c.blue + ")");
+                } else { parts.add(word); }
+            }
+            w = io_strings.join(parts, " ");
+        }
+        // a number or punctuation in brackets is not a style ("[1]", "[x, y]")
+        first : long = w.at(0);
+        if(!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '#')) { return null; }
+        try { return style.parse(w); } catch(e: exception) { return null; }
+    }
+
+    /** the text `written` says, with its styles */
+    static def parse(written: string) : text {
+        made := new text("");
+        if(!written.contains("[")) { made.append(written); return made; }
+        open := new list<style>();
+        names := new list<string>();
+        n : long = written.size();
+        at : long = 0;
+        piece := new char_buffer(n + 1);
+        while(at < n) {
+            c : long = written.at(at);
+            if(c == '\\' && at + 1 < n && written.at(at + 1) == '[') { piece.append("["); at += 2; continue; }
+            if(c != '[') { piece.append_repeated(c & 255, 1); at++; continue; }
+            end : long = written.index_of("]", at as int);
+            if(end < 0) { piece.append("["); at++; continue; }
+            tag := written.substring(at + 1, end);
+            if(io_strings.starts_with(tag, "/")) {
+                closing := tag.substring(1).trim();
+                if(open.is_empty()) { piece.append(written.substring(at, end + 1)); at = end + 1; continue; }
+                flush(made, piece, open);
+                if(closing.size() == 0) { open.pop_last(); names.pop_last(); }
+                else {
+                    found : long = names.last_index_of(closing);
+                    if(found < 0) { found = names.size() - 1; }
+                    open.remove_at(found);
+                    names.remove_at(found);
+                }
+                at = end + 1;
+                continue;
+            }
+            look := look_of(tag);
+            if(look == null) { piece.append(written.substring(at, end + 1)); at = end + 1; continue; }
+            flush(made, piece, open);
+            open.add(look!!);
+            names.add(tag.trim());
+            at = end + 1;
+        }
+        flush(made, piece, open);
+        return made;
+    }
+
+    private static def flush(made: text, piece: char_buffer, open: list<style>) {
+        if(piece.length() == 0) { return; }
+        look : style? = null;
+        foreach(one in open) {
+            if(look == null) { look = one; } else { look = look!!.combine(one); }
+        }
+        made.append(piece.build(), look);
+        piece.clear();
+    }
+
+    /** `written` with every bracket kept as it is: for words that come from a user or a file */
+    static def escape(written: string) : string {
+        return written.replace_all("[", "\\[");
+    }
+
+    /** the words of `written` without their styles */
+    static def plain(written: string) : string {
+        return parse(written).plain();
+    }
+}
+
+/** The time of day a header's clock shows. */
+class header_clock {
+    static def words() : string {
+        return time_of_day.now().format("HH:mm:ss");
+    }
+}

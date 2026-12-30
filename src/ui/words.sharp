@@ -1,0 +1,92 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * THE WIDGET WORDS - every widget as a plain function. Called while a widget is being composed (in an app's or a
+ * widget's compose(), in the block of a container, in mount { }), a word makes its widget and puts it in; each
+ * gives the widget back, so settings chain on it:
+ *
+ *     override def compose() {
+ *         header("Tasks");
+ *         horizontal {
+ *             input("New task").id("new").grow();
+ *             button("Add") { add_task(); }.primary();
+ *         }.height(3);
+ *         scroll { foreach(t in tasks) { label(t.title); } };
+ *         footer();
+ *     }
+ *
+ * Outside of composing a word still makes its widget; nothing holds it until it is mounted (w.mount(...)).
+ * add(widget) puts in a widget made with `new`, such as one of a class of your own.
+ */
+
+/** puts `made` into the widget being composed (when there is one) and gives it back */
+def add<t base widget>(made: t) : t {
+    if(widget.composing.is_not_empty()) { widget.composing.last().mount(made); }
+    return made;
+}
+
+private def filled<t base widget>(made: t, block: ()()) : t {
+    widget.composing.add(made);
+    try { block(); } finally { widget.composing.pop_last(); }
+    return add<t>(made);
+}
+
+// ==================================================================== containers
+
+/** its children one under the other */
+def vertical(block: ()()) : container { return filled<container>(new container("vertical"), block); }
+/** its children side by side */
+def horizontal(block: ()()) : container { return filled<container>(new container("horizontal"), block); }
+/** its children in a grid of `columns` columns */
+def grid(columns: long, block: ()()) : container {
+    made := new container("grid");
+    made.prop("grid-size", "" + columns);
+    return filled<container>(made, block);
+}
+/** its children one under the other, scrolled when they do not fit */
+def scroll(block: ()()) : scroll_view { return filled<scroll_view>(new scroll_view(), block); }
+/** its children in the middle, both ways */
+def center(block: ()()) : container { return filled<container>(new container("center"), block); }
+/** a plain box around its children */
+@suppress("W1001")
+def container(block: ()()) : container { return filled<container>(new container(), block); }
+
+// ==================================================================== showing
+
+/** a piece of text */
+@suppress("W1001")
+def label(words: string) : label { return add<label>(new label(words)); }
+/** a piece of text that follows the states it reads: label { "count: " + count.value } */
+@suppress("W1001")
+def label(source: ()(string)) : label { return add<label>(new label(source)); }
+/** anything renderable - a table, a tree, a panel, a text of this package - as a widget */
+def show(thing: renderable) : static_text { return add<static_text>(new static_text(thing)); }
+
+/** the line at the top with the app's title */
+@suppress("W1001")
+def header() : header { return add<header>(new header()); }
+/** the line at the top; `title` becomes the app's title */
+@suppress("W1001")
+def header(title: string) : header {
+    if(app.is_running()) { app.now().title = title; }
+    return add<header>(new header());
+}
+/** the line at the bottom that lists the keys that work now */
+@suppress("W1001")
+def footer() : footer { return add<footer>(new footer()); }
+
+// ==================================================================== doing
+
+/** a button that runs `action` when pressed */
+@suppress("W1001")
+def button(words: string, action: ()()) : button { return add<button>(new button(words, action)); }
+/** a button that only sends "button.pressed" */
+@suppress("W1001")
+def button(words: string) : button { return add<button>(new button(words)); }
+
+// ==================================================================== the app from anywhere
+
+/** hands `action` over to the app's thread; background work changes what the screen shows in here */
+def on_main(action: ()()) { app.now().on_main(action); }

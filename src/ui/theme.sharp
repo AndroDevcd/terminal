@@ -1,0 +1,210 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * The colours of an app, by what they are for. A theme names eleven colours - primary, secondary, accent, success,
+ * warning, error, foreground, background, surface, panel and boost - and everything else is worked out from them:
+ * lighter and darker steps, muted forms, the colours of text. Styles never name a colour of the theme by its value;
+ * they say `$primary`, `$surface-lighten-1`, `$text-muted`, and the look of the whole app follows the theme.
+ *
+ *     app.theme("nord");                                  // one of theme.names()
+ *     mine := theme.dark("mine").primary("#ff8800").background("#101010");
+ *     theme.register(mine);  app.theme("mine");
+ *     mine.color("primary-darken-2")                      a colour of the theme, the way a style sheet reads $primary-darken-2
+ *
+ * The names that can follow `$`: the eleven above; each with -lighten-1 .. -lighten-3, -darken-1 .. -darken-3 and
+ * -muted; text, text-muted, text-disabled; text-primary, text-secondary, text-accent, text-success, text-warning,
+ * text-error; border, border-blurred, scrollbar, scrollbar-hover, scrollbar-active, scrollbar-background,
+ * cursor, cursor-text, selection, footer-key, footer-background, link; and whatever `put(name, colour)` added.
+ * Textual's analogue is Theme (with the same variable names where they exist).
+ */
+class theme {
+    name : string = "";
+    is_dark : bool = true;
+    private colors := new hash_map<string, string>();
+    private worked_out := new hash_map<string, color>();
+
+    private static known := new list<theme>();
+    private static loaded : bool = false;
+
+    private theme(name: string, is_dark: bool) {
+        self->name = name;
+        self->is_dark = is_dark;
+    }
+
+    /** a new dark theme called `name`, starting from the built-in dark colours */
+    static def dark(name: string) : theme {
+        made := new theme(name, true);
+        made.put("primary", "#0178d4").put("secondary", "#004578").put("accent", "#ffa62b");
+        made.put("success", "#4ebf71").put("warning", "#ffa62b").put("error", "#ba3c5b");
+        made.put("foreground", "#e0e0e0").put("background", "#121212").put("surface", "#1e1e1e").put("panel", "#2a2d31");
+        return made;
+    }
+
+    /** a new light theme called `name`, starting from the built-in light colours */
+    static def light(name: string) : theme {
+        made := new theme(name, false);
+        made.put("primary", "#004578").put("secondary", "#0178d4").put("accent", "#c26a00");
+        made.put("success", "#2f8f4e").put("warning", "#b86a00").put("error", "#ba3c5b");
+        made.put("foreground", "#1c1c1c").put("background", "#e8e8e8").put("surface", "#dcdcdc").put("panel", "#d0d0d0");
+        return made;
+    }
+
+    def primary(value: string) : self { return put("primary", value); }
+    def secondary(value: string) : self { return put("secondary", value); }
+    def accent(value: string) : self { return put("accent", value); }
+    def success(value: string) : self { return put("success", value); }
+    def warning(value: string) : self { return put("warning", value); }
+    def error(value: string) : self { return put("error", value); }
+    def foreground(value: string) : self { return put("foreground", value); }
+    def background(value: string) : self { return put("background", value); }
+    def surface(value: string) : self { return put("surface", value); }
+    def panel(value: string) : self { return put("panel", value); }
+
+    /** the colour called `name` in this theme is `value` ("#rrggbb" or a colour's name) */
+    def put(name: string, value: string) : self {
+        colors.put(name, value);
+        worked_out.clear();
+        return self;
+    }
+
+    /** does the theme know the name (as written after `$`)? */
+    def has(name: string) : bool {
+        return find(name) != null;
+    }
+
+    /** the colour called `name`; throws illegal_argument_exception for a name the theme does not know */
+    def color(name: string) : color {
+        found := find(name);
+        if(found == null) { throw new illegal_argument_exception("theme " + self->name + ": there is no colour $" + name); }
+        return found!!;
+    }
+
+    /** the colour called `name`, or null */
+    def find(name: string) : color? {
+        cached := worked_out.at(name);
+        if(cached != null) { return cached; }
+        made := work_out(name);
+        if(made != null) { worked_out.put(name, made!!); }
+        return made;
+    }
+
+    private def base_color(name: string) : color? {
+        written := colors.at(name);
+        if(written == null) { return null; }
+        return terminal#color.parse(written!!);
+    }
+
+    private def white() : color { return terminal#color.rgb(255, 255, 255); }
+    private def black() : color { return terminal#color.rgb(0, 0, 0); }
+
+    /** the readable text colour on `on`: light text on a dark colour, dark text on a light one */
+    static def text_on(on: color) : color {
+        c := on.to_rgb();
+        brightness : double = (c.red * 299 + c.green * 587 + c.blue * 114) / 1000.0;
+        if(brightness < 140) { return terminal#color.rgb(240, 240, 240); }
+        return terminal#color.rgb(20, 20, 20);
+    }
+
+    private def work_out(name: string) : color? {
+        direct := base_color(name);
+        if(direct != null) { return direct; }
+        background := base_color("background")!!;
+        foreground := base_color("foreground")!!;
+        surface := base_color("surface")!!;
+        primary := base_color("primary")!!;
+
+        if(name == "boost") { return background.blend(white(), 0.04); }
+        if(name == "text") { return foreground; }
+        if(name == "text-muted") { return foreground.blend(background, 0.35); }
+        if(name == "text-disabled") { return foreground.blend(background, 0.62); }
+        if(name == "border") { return primary; }
+        if(name == "border-blurred") { if(is_dark) { return surface.blend(white(), 0.12); } return surface.blend(black(), 0.2); }
+        if(name == "scrollbar") { if(is_dark) { return surface.blend(white(), 0.22); } return surface.blend(black(), 0.3); }
+        if(name == "scrollbar-hover") { if(is_dark) { return surface.blend(white(), 0.35); } return surface.blend(black(), 0.45); }
+        if(name == "scrollbar-active") { return primary; }
+        if(name == "scrollbar-background") { if(is_dark) { return background.blend(black(), 0.25); } return background.blend(black(), 0.08); }
+        if(name == "cursor") { return primary; }
+        if(name == "cursor-text") { return text_on(primary); }
+        if(name == "selection") { return primary.blend(background, 0.55); }
+        if(name == "footer-key") { return base_color("accent")!!; }
+        if(name == "footer-background") { return base_color("panel")!!; }
+        if(name == "link") { return base_color("accent")!!; }
+
+        if(io_strings.starts_with(name, "text-")) {
+            of := base_color(io_strings.slice_from(name, 5));
+            if(of == null) { return null; }
+            // a colour of the theme made readable as text on the background
+            if(is_dark) { return of!!.blend(white(), 0.2); }
+            return of!!.blend(black(), 0.25);
+        }
+        if(io_strings.ends_with(name, "-muted")) {
+            of := find(name.drop_last(6));
+            if(of == null) { return null; }
+            return of!!.blend(background, 0.7);
+        }
+        cut : long = name.last_index_of("-lighten-");
+        if(cut > 0) {
+            of := find(name.substring(0, cut));
+            steps : long = name.substring(cut + 9).to_long_or(1);
+            if(of == null) { return null; }
+            return of!!.blend(white(), 0.08 * steps);
+        }
+        cut = name.last_index_of("-darken-");
+        if(cut > 0) {
+            of := find(name.substring(0, cut));
+            steps : long = name.substring(cut + 8).to_long_or(1);
+            if(of == null) { return null; }
+            return of!!.blend(black(), 0.12 * steps);
+        }
+        return null;
+    }
+
+    private static def load() {
+        if(loaded) { return; }
+        loaded = true;
+        known.add(dark("dark"));
+        known.add(light("light"));
+        known.add(dark("nord").primary("#88c0d0").secondary("#81a1c1").accent("#b48ead").success("#a3be8c").warning("#ebcb8b")
+            .error("#bf616a").foreground("#d8dee9").background("#2e3440").surface("#3b4252").panel("#434c5e"));
+        known.add(dark("gruvbox").primary("#85a598").secondary("#a89a85").accent("#fabd2f").success("#b8bb26").warning("#fabd2f")
+            .error("#fb4934").foreground("#fbf1c7").background("#282828").surface("#3c3836").panel("#504945"));
+        known.add(dark("tokyo-night").primary("#bb9af7").secondary("#7aa2f7").accent("#ff9e64").success("#9ece6a").warning("#e0af68")
+            .error("#f7768e").foreground("#a9b1d6").background("#1a1b26").surface("#24283b").panel("#414868"));
+        known.add(dark("dracula").primary("#bd93f9").secondary("#6272a4").accent("#ff79c6").success("#50fa7b").warning("#ffb86c")
+            .error("#ff5555").foreground("#f8f8f2").background("#282a36").surface("#2b2e3b").panel("#313442"));
+        known.add(dark("monokai").primary("#ae81ff").secondary("#f92672").accent("#66d9ef").success("#a6e22e").warning("#fd971f")
+            .error("#f92672").foreground("#d6d6d6").background("#272822").surface("#2e2e2e").panel("#3e3d32"));
+        known.add(dark("catppuccin").primary("#f5c2e7").secondary("#cba6f7").accent("#fab387").success("#abe9b3").warning("#fae3b0")
+            .error("#f28fad").foreground("#cdd6f4").background("#181825").surface("#313244").panel("#45475a"));
+        known.add(dark("flexoki").primary("#205ea6").secondary("#24837b").accent("#ad8301").success("#66800b").warning("#bc5215")
+            .error("#af3029").foreground("#fffcf0").background("#100f0f").surface("#1c1b1a").panel("#282726"));
+        known.add(light("solarized-light").primary("#268bd2").secondary("#2aa198").accent("#6c71c4").success("#859900").warning("#cb4b16")
+            .error("#dc322f").foreground("#586e75").background("#fdf6e3").surface("#eee8d5").panel("#e4ddc8"));
+    }
+
+    /** the names of the themes there are: the built-in ones and the registered ones */
+    static def names() : list<string> {
+        load();
+        made := new list<string>();
+        foreach(t in known) { made.add(t.name); }
+        return made;
+    }
+
+    /** adds a theme (one of the same name is replaced) */
+    static def register(added: theme) {
+        load();
+        for(i : long = 0; i < known.size(); i++) {
+            if(known.at(i).name == added.name) { known.put(i, added); return; }
+        }
+        known.add(added);
+    }
+
+    /** the theme called `name`; throws illegal_argument_exception when there is none */
+    static def named(name: string) : theme {
+        load();
+        foreach(t in known) { if(t.name == name) { return t; } }
+        throw new illegal_argument_exception("theme: there is no theme called \"" + name + "\" (theme.names() lists them)");
+    }
+}

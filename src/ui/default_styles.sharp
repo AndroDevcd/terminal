@@ -1,0 +1,131 @@
+mod terminal;
+
+/**
+ * The style sheet every app starts with: how each kind of widget looks before an app says otherwise. An app's own
+ * sheet (app.css()) comes after it, so any rule here can be overruled by one at least as specific.
+ */
+class default_styles {
+    static def rules() : string {
+        return `
+            widget { width: 1fr; height: auto; }
+
+            screen { width: 100%; height: 100%; layout: vertical; overflow-y: auto; background: background; color: text; }
+
+            container { width: 1fr; height: 1fr; }
+            vertical { layout: vertical; }
+            horizontal { layout: horizontal; }
+            grid { layout: grid; }
+            center { align: center middle; }
+            scroll { overflow-y: auto; }
+            scroll:focus { scrollbar-color: scrollbar-active; }
+
+            static { width: auto; height: auto; }
+
+            header { dock: top; width: 100%; height: 1; background: panel; color: text; }
+            footer { dock: bottom; width: 100%; height: 1; background: footer-background; color: text; }
+
+            button {
+                width: auto; min-width: 12; height: 3;
+                background: surface-lighten-2; color: text; text-style: bold;
+                border-top: tall surface-lighten-3; border-bottom: tall surface-darken-1;
+                padding: 0 1;
+            }
+            button:hover { background: surface-lighten-3; }
+            button:focus { background: surface-lighten-3; text-style: bold underline; }
+            button:disabled { color: text-disabled; text-style: none; }
+            button.primary { background: primary; color: auto; border-top: tall primary-lighten-2; border-bottom: tall primary-darken-2; }
+            button.primary:hover { background: primary-lighten-1; }
+            button.primary:focus { background: primary-lighten-1; }
+            button.success { background: success; color: auto; border-top: tall success-lighten-2; border-bottom: tall success-darken-2; }
+            button.success:hover { background: success-lighten-1; }
+            button.success:focus { background: success-lighten-1; }
+            button.warning { background: warning; color: auto; border-top: tall warning-lighten-2; border-bottom: tall warning-darken-2; }
+            button.warning:hover { background: warning-lighten-1; }
+            button.warning:focus { background: warning-lighten-1; }
+            button.error { background: error; color: auto; border-top: tall error-lighten-2; border-bottom: tall error-darken-2; }
+            button.error:hover { background: error-lighten-1; }
+            button.error:focus { background: error-lighten-1; }
+            button.flat { background: transparent; border: none; height: 1; min-width: 0; }
+            button.flat:focus { text-style: bold reverse; }
+
+            input { width: 1fr; height: 3; background: surface; color: text; padding: 0 1; border: tall surface-lighten-2; }
+            input:focus { border: tall primary; }
+            input.invalid { border: tall error; }
+            input:disabled { color: text-disabled; }
+
+            toggle_button { width: auto; height: 1; padding: 0 1; }
+            toggle_button:focus { text-style: bold underline; background: surface-lighten-1; }
+            toggle_button:hover { background: surface-lighten-1; }
+            toggle_button:disabled { color: text-disabled; }
+            radio_button.cursor { text-style: bold underline; background: surface-lighten-1; }
+
+            toggle { width: auto; height: 1; margin: 0 1; }
+            toggle:focus { tint: primary 30%; }
+
+            radio_set { width: auto; height: auto; border: round surface-lighten-2; padding: 0 1; }
+            radio_set:focus { border: round primary; }
+
+            option_list { width: 1fr; height: auto; max-height: 100%; overflow-y: auto; background: surface; border: tall surface-lighten-2; padding: 0 1; }
+            option_list:focus { border: tall primary; }
+            select_options { border: round primary; padding: 0 1; }
+            select_options:focus { border: round primary; }
+
+            list_view { width: 1fr; height: auto; max-height: 100%; overflow-y: auto; background: surface; }
+            list_item { width: 1fr; height: auto; padding: 0 1; }
+            list_item.cursor { background: surface-lighten-3; }
+            list_view:focus > list_item.cursor { background: primary; color: auto; }
+
+            select { width: 1fr; height: 3; background: surface; color: text; padding: 0 1; border: tall surface-lighten-2; }
+            select:focus { border: tall primary; }
+            select.open { border: tall primary; }
+
+            tabs { width: 1fr; height: 1fr; }
+            tab_bar { dock: top; width: 1fr; height: 2; }
+            tab_pane { width: 1fr; height: 1fr; padding: 1 1; }
+            switcher { width: 1fr; height: 1fr; }
+
+            collapsible { width: 1fr; height: auto; border-top: hkey surface-lighten-2; padding: 0 1 0 1; }
+            collapsible_title { width: 1fr; height: 1; text-style: bold; }
+            collapsible_title:focus { background: surface-lighten-2; text-style: bold underline; }
+            collapsible_body { width: 1fr; height: auto; padding: 1 0 0 2; }
+
+            data_table { width: 1fr; height: auto; max-height: 100%; overflow: auto; background: surface; }
+            tree_view { width: 1fr; height: auto; max-height: 100%; overflow: auto; background: surface; padding: 0 1; }
+
+            loading_bar { width: 1fr; height: 1; }
+            loading { width: 1fr; height: 1fr; content-align: center middle; color: primary; }
+            sparkline { width: 1fr; height: 1; color: primary; }
+            digits { width: auto; height: 3; }
+            divider { width: 1fr; height: 1; margin: 1 0; color: surface-lighten-3; }
+            divider.vertical { width: 1; height: 1fr; margin: 0 2; }
+            link { width: auto; height: 1; color: link; text-style: underline; }
+            link:focus { text-style: bold reverse; }
+            link:hover { text-style: bold underline; }
+            placeholder { width: 1fr; height: 1fr; content-align: center middle; background: primary-muted; color: text; }
+            log_view { width: 1fr; height: 1fr; overflow: auto; background: surface; padding: 0 1; }
+            log_view:focus { scrollbar-color: scrollbar-active; }
+            markdown { width: 1fr; height: auto; padding: 0 2; }
+
+            text_area { width: 1fr; height: 1fr; overflow: auto; background: surface; color: text; border: tall surface-lighten-2; padding: 0 1; }
+            text_area:focus { border: tall primary; }
+
+            toast_rack { layer: overlay; dock: bottom; width: 100%; height: auto; align: right bottom; margin: 0 0 1 0; }
+            toast { width: auto; max-width: 50; height: auto; margin: 1 1 0 0; padding: 1 2; background: panel; color: text; border-left: thick primary; }
+            toast.warning { border-left: thick warning; }
+            toast.error { border-left: thick error; }
+            toast.success { border-left: thick success; }
+            tooltip { layer: overlay; width: auto; max-width: 40; height: auto; padding: 0 1; background: panel; color: text; }
+
+            dialog { align: center middle; background: transparent; }
+            dialog_box { width: auto; min-width: 30; max-width: 80%; height: auto; max-height: 80%; padding: 1 2; background: surface; border: round primary; }
+            dialog_buttons { width: 1fr; height: 3; margin: 1 0 0 0; align: right top; layout: horizontal; }
+            dialog_buttons button { margin: 0 0 0 2; }
+
+            palette { align: center top; background: transparent; }
+            palette_box { width: 60; max-width: 90%; height: auto; max-height: 70%; margin: 3 0 0 0; padding: 0 1; background: surface; border: round primary; }
+            palette_box input { border: none; height: 1; padding: 0; margin: 0 0 1 0; background: surface; }
+            palette_box input:focus { border: none; }
+            palette_box option_list { border: none; padding: 0; max-height: 14; }
+        `;
+    }
+}

@@ -1,0 +1,170 @@
+mod terminal_tests_ui_depth;
+
+import ( std.testing, std.io, terminal, terminal_tests_support )
+
+/**
+ * terminal.depth: the finer points - !important, values that are kept in bounds or worked out from others, a look
+ * that moves, snapshots of the screen, selecting text with the mouse, the key help, commands by what is typed,
+ * columns that stay, the colours of code, and a widget that shows it is busy.
+ */
+
+class priced base app {
+    price := state(4);
+    count := state(2);
+    volume := state(5);
+    total : derived<int> = derived<int>({ -> return 0; });
+    composed : long = 0;
+
+    override def css() : string {
+        return `
+            #loud { color: red !important; }
+            #quiet { color: red; }
+        `;
+    }
+
+    override def compose() {
+        composed++;
+        total = derived<int>({ -> return price.value * count.value; });
+        volume.keep { v -> if(v > 10) { return 10; } return v; };
+        label { "total: " + total.value }.id("total");
+        label("loud").id("loud").color("green");
+        label("quiet").id("quiet").color("green");
+        label("first line of text").id("one");
+        label("second line").id("two");
+        button("Save").id("save");
+        bind("f2", "Rename") { };
+        command("Export", "write a file") { };
+        commands_from { typed ->
+            found := new list<command>();
+            if(typed.size() > 0) { found.add(new command("Open " + typed + ".txt", "a file", { -> title = typed; })); }
+            return found;
+        };
+    }
+}
+
+class wide_table base app {
+    override def compose() {
+        rows := data_table().id("rows").fixed_columns(1).cell_cursor();
+        rows.columns("name", "first column", "second column", "third column", "fourth column");
+        rows.add_row("ada", "a1", "a2", "a3", "a4");
+        rows.add_row("alan", "b1", "b2", "b3", "b4");
+    }
+}
+
+tests "terminal.depth" {
+    test "!important wins over what is set on the widget itself" {
+        p := pilot.run(new priced(), 40, 12);
+        loud := p.widget("loud");
+        quiet := p.widget("quiet");
+        expect_true(p.style_at(loud.x, loud.y).foreground!!.same(color.parse("red")));
+        expect_true(p.style_at(quiet.x, quiet.y).foreground!!.same(color.parse("green")));
+        p.stop();
+    }
+
+    test "a derived value follows its states; a kept state stays inside its rule" {
+        tested := new priced();
+        p := pilot.run(tested, 40, 12);
+        expect(p.text_of("total")).should_be("total: 8");
+        tested.count.value = 5;
+        p.pause();
+        expect(p.text_of("total")).should_be("total: 20");
+        expect(tested.composed).should_be(1);           // making the derived value in compose() does not sign compose() up
+        tested.volume.value = 40;
+        expect(tested.volume.value).should_be(10);
+        p.stop();
+    }
+
+    test "a number of a widget's look moves from one value to another over its time" {
+        clock := test_time();
+        p := pilot.run(new priced(), 40, 12);
+        save := p.widget("save");
+        home : long = save.x;
+        save.animate("offset-x", 20, 0, 1, "linear");
+        clock.advance_mills(500);
+        p.pause();
+        expect_true(save.x > home + 7 && save.x < home + 13);
+        clock.advance_mills(600);
+        p.pause();
+        expect(save.x).should_be(home);
+        p.stop();
+    }
+
+    test "a snapshot keeps the screen, and says which lines differ later" {
+        files := test_files();
+        tested := new priced();
+        p := pilot.run(tested, 40, 12);
+        expect(p.snapshot("priced")).should_be("");
+        expect_true(files.has("tests/snapshots/priced.txt"));
+        expect(p.snapshot("priced")).should_be("");
+        tested.count.value = 3;
+        p.pause();
+        said := p.snapshot("priced");
+        expect_true(said.contains("line 1") && said.contains("kept: total: 8") && said.contains("now:  total: 12"));
+        p.stop();
+    }
+
+    test "dragging the mouse selects text on the screen, Ctrl+C copies it, a click lets go of it" {
+        tested := new priced();
+        p := pilot.run(tested, 40, 12);
+        one := p.widget("one");
+        two := p.widget("two");
+        p.drag(one.x + 6, one.y, two.x + 5, two.y);
+        expect(tested.selected_text()).should_be("line of text\nsecond");
+        expect_true(p.style_at(one.x + 8, one.y).background!!.same(tested.colors().color("selection")));
+        p.press("ctrl+c");
+        expect(tested.clipboard()).should_be("line of text\nsecond");
+        expect_false(tested.has_selection());
+        p.drag(one.x, one.y, one.x + 4, one.y).click_at(30, 10);
+        expect_false(tested.has_selection());
+        p.stop();
+    }
+
+    test "the key help lists the bindings; the palette also offers commands made from what is typed" {
+        tested := new priced();
+        p := pilot.run(tested, 60, 20);
+        tested.show_keys();
+        p.pause();
+        expect_true(p.shows("f2") && p.shows("Rename") && p.shows("the command palette"));
+        p.press("escape", "ctrl+p").type("notes");
+        expect_true(p.shows("Open notes.txt"));
+        expect_false(p.shows("Export"));
+        p.press("enter");
+        expect(tested.title).should_be("notes");
+        p.stop();
+    }
+
+    test "columns that stay: the first column is still there when the table is scrolled sideways" {
+        p := pilot.run(new wide_table(), 30, 6);
+        expect_true(p.shows("first column"));
+        p.press("end", "right", "right", "right", "right");
+        expect_true(p.shows("fourth column"));
+        expect_false(p.shows("first column"));
+        expect(p.line(0).trim_end().substring(0, 6)).should_be(" name ");
+        expect(p.line(2).trim_end().substring(0, 6)).should_be(" alan ");
+        p.stop();
+    }
+
+    test "code gets colours: keywords, texts, numbers, comments" {
+        shown := code_colors.of("sharp").line("def go(n) { return \"hi\" + 42; } // done");
+        expect_true(shown.style_at(0).has(style.bold_bit));                                   // def
+        expect_false(shown.style_at(4).has(style.bold_bit));                                  // go
+        expect_true(shown.style_at(21).foreground!!.same(color.parse("green")));              // "hi"
+        expect_true(shown.style_at(27).foreground!!.same(color.parse("bright_cyan")));        // 42
+        expect_true(shown.style_at(36).has(style.italic_bit));                                // the comment
+        own := code_colors.keywords("select", "from").comments("--").line("select a from b -- all");
+        expect_true(own.style_at(9).has(style.bold_bit) && own.style_at(18).has(style.italic_bit));
+    }
+
+    test "a widget that is busy shows it, and stops showing it" {
+        p := pilot.run(new priced(), 40, 12);
+        save := p.widget("save");
+        save.loading(true);
+        p.pause();
+        busy := p.text_of("save");
+        expect_false(busy == "Save");
+        save.loading(false);
+        p.pause();
+        expect(p.text_of("save")).should_be("▔▔▔▔▔▔▔▔▔▔▔▔\nSave\n▁▁▁▁▁▁▁▁▁▁▁▁");
+        p.stop();
+    }
+}

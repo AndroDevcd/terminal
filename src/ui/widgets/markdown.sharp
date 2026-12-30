@@ -1,0 +1,253 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * Markdown made into things this package renders: a heading becomes a bold line, a list its bullets, a table a
+ * table, code a panel. For the terminal, so what it reads is what documents written for people use:
+ *
+ *     # to ###### headings              - * + and 1. lists, nested by indentation
+ *     paragraphs (wrapped)              > quotes
+ *     ``` fenced code ```               --- a line
+ *     | a | b | tables                  **bold**  *italic*  `code`  ~~struck~~  [words](address)
+ *
+ *     markdown_text.read(source)          a renderable: print it with terminal.print(...) or show it in an app
+ *     markdown_text.line_of("**b** `c`")   one line's text with its styles
+ *
+ * Other syntax (HTML, images, footnotes, reference links) is shown as it is written. Everything is static.
+ */
+class markdown_text {
+    /** one line of markdown as a styled text */
+    static def line_of(written: string) : text {
+        made := new text("");
+        points := code_points.of(written);
+        n : long = sizeof(points);
+        plain := new list<long>();
+        at : long = 0;
+        while(at < n) {
+            p : long = points[at];
+            if(p == '\\' && at + 1 < n) { plain.add(points[at + 1]); at += 2; continue; }
+            if(p == '`') {
+                end : long = code_points.index_of(points, '`', at + 1);
+                if(end > at) {
+                    flush(made, plain);
+                    made.append(code_points.to_string(points, at + 1, end), style.of().bold().color("bright_cyan"));
+                    at = end + 1;
+                    continue;
+                }
+            }
+            if(p == '[') {
+                close : long = code_points.index_of(points, ']', at + 1);
+                if(close > at && close + 1 < n && points[close + 1] == '(') {
+                    end : long = code_points.index_of(points, ')', close + 2);
+                    if(end > close) {
+                        flush(made, plain);
+                        address := code_points.to_string(points, close + 2, end);
+                        made.append(code_points.to_string(points, at + 1, close), style.of().underline().color("bright_blue").link_to(address));
+                        at = end + 1;
+                        continue;
+                    }
+                }
+            }
+            // ** or __ bold, * or _ italic, ~~ struck: up to the same mark again
+            mark : long = 0;
+            if((p == '*' || p == '_' || p == '~') && at + 1 < n && points[at + 1] == p) { mark = 2; }
+            else if(p == '*' || (p == '_' && (at == 0 || points[at - 1] == ' '))) { mark = 1; }
+            if(mark > 0 && at + mark < n && points[at + mark] != ' ') {
+                end : long = -1;
+                for(i : long = at + mark; i + mark <= n; i++) {
+                    if(points[i] == p && (mark == 1 || points[i + 1] == p) && points[i - 1] != ' ') { end = i; break; }
+                }
+                if(end > at + mark - 1 && !(p == '~' && mark == 1)) {
+                    flush(made, plain);
+                    inner := line_of(code_points.to_string(points, at + mark, end));
+                    look := style.of().italic();
+                    if(mark == 2) { look = style.of().bold(); }
+                    if(p == '~') { look = style.of().strike(); }
+                    inner.stylize_before(look);
+                    made.append_text(inner);
+                    at = end + mark;
+                    continue;
+                }
+            }
+            plain.add(p);
+            at++;
+        }
+        flush(made, plain);
+        return made;
+    }
+
+    private static def flush(made: text, plain: list<long>) {
+        if(plain.is_empty()) { return; }
+        made.append(code_points.to_string(plain.to_array()));
+        plain.clear();
+    }
+
+    private static def indent_of(line: string) : long {
+        count : long = 0;
+        while(count < line.size() && line.at(count) == ' ') { count++; }
+        return count;
+    }
+
+    /** the size of a list mark at the start of `trimmed` ("- ", "12. "), 0 when there is none */
+    private static def list_mark(trimmed: string) : long {
+        if(trimmed.size() >= 2 && (trimmed.at(0) == '-' || trimmed.at(0) == '*' || trimmed.at(0) == '+') && trimmed.at(1) == ' ') { return 2; }
+        digits : long = 0;
+        while(digits < trimmed.size() && trimmed.at(digits) >= '0' && trimmed.at(digits) <= '9') { digits++; }
+        if(digits > 0 && digits + 1 < trimmed.size() && trimmed.at(digits) == '.' && trimmed.at(digits + 1) == ' ') { return digits + 2; }
+        return 0;
+    }
+
+    private static def is_rule(trimmed: string) : bool {
+        if(trimmed.size() < 3) { return false; }
+        first : long = trimmed.at(0);
+        if(first != '-' && first != '*' && first != '_') { return false; }
+        for(i : long = 0; i < trimmed.size(); i++) { if(trimmed.at(i) != first && trimmed.at(i) != ' ') { return false; } }
+        return true;
+    }
+
+    private static def cells_of_row(line: string) : list<string> {
+        made := new list<string>();
+        inner := line.trim();
+        if(io_strings.starts_with(inner, "|")) { inner = inner.substring(1); }
+        if(io_strings.ends_with(inner, "|")) { inner = inner.drop_last(1); }
+        foreach(piece in inner.split("|")) { made.add(piece.trim()); }
+        return made;
+    }
+
+    private static def is_table_line(line: string) : bool {
+        return io_strings.starts_with(line.trim(), "|");
+    }
+
+    /** a whole markdown document as one renderable */
+    static def read(source: string) : renderable {
+        made := new group();
+        made.fit = false;
+        lines := source.replace_all("\r\n", "\n").split("\n");
+        n : long = sizeof(lines);
+        at : long = 0;
+        paragraph := new list<string>();
+        first : bool = true;
+        while(at <= n) {
+            line := "";
+            if(at < n) { line = lines[at]; }
+            trimmed := line.trim();
+            starts_block : bool = at == n || trimmed.size() == 0 || io_strings.starts_with(trimmed, "#") || io_strings.starts_with(trimmed, "```")
+                || io_strings.starts_with(trimmed, ">") || list_mark(trimmed) > 0 || is_rule(trimmed) || is_table_line(line);
+            if(starts_block && paragraph.is_not_empty()) {
+                if(!first) { made.add(new text("")); }
+                first = false;
+                made.add(line_of(io_strings.join(paragraph, " ")));
+                paragraph.clear();
+            }
+            if(at == n) { break; }
+            if(trimmed.size() == 0) { at++; continue; }
+            if(!starts_block) { paragraph.add(trimmed); at++; continue; }
+            if(!first) { made.add(new text("")); }
+            first = false;
+
+            if(io_strings.starts_with(trimmed, "```")) {
+                code := new list<string>();
+                at++;
+                while(at < n && !io_strings.starts_with(lines[at].trim(), "```")) { code.add(lines[at]); at++; }
+                at++;
+                body := new text(io_strings.join(code, "\n")).color("bright_cyan");
+                made.add(new panel(body).box(box.rounded()).border_style("dim"));
+                continue;
+            }
+            if(io_strings.starts_with(trimmed, "#")) {
+                level : long = 0;
+                while(level < trimmed.size() && trimmed.at(level) == '#') { level++; }
+                words := line_of(trimmed.substring(level).trim());
+                if(level == 1) { words.stylize_before(style.of().bold().underline()); words.justified("center"); }
+                else if(level == 2) { words.stylize_before(style.of().bold().underline()); }
+                else { words.stylize_before(style.of().bold()); }
+                made.add(words);
+                at++;
+                continue;
+            }
+            if(is_rule(trimmed)) {
+                made.add(new rule("").style("dim"));
+                at++;
+                continue;
+            }
+            if(io_strings.starts_with(trimmed, ">")) {
+                quoted := new list<string>();
+                while(at < n && io_strings.starts_with(lines[at].trim(), ">")) {
+                    quoted.add(lines[at].trim().substring(1).trim());
+                    at++;
+                }
+                words := line_of(io_strings.join(quoted, " "));
+                words.stylize_before(style.of().italic());
+                made.add(new padding(words, 0, 0, 0, 2));
+                continue;
+            }
+            if(is_table_line(line)) {
+                shown := new table();
+                shown.box(box.rounded());
+                heads := cells_of_row(line);
+                foreach(head in heads) { shown.add_column(markup.escape(head)); }
+                at++;
+                // the line of dashes under the headings
+                if(at < n && is_table_line(lines[at]) && lines[at].contains("-")) { at++; }
+                while(at < n && is_table_line(lines[at])) {
+                    cells_now := new list<renderable>();
+                    foreach(cell in cells_of_row(lines[at])) { cells_now.add(line_of(cell)); }
+                    while(cells_now.size() < heads.size()) { cells_now.add(new text("")); }
+                    shown.add_row(cells_now);
+                    at++;
+                }
+                made.add(shown);
+                continue;
+            }
+            // a list: every line with a mark is an item, deeper by its indentation; other lines continue the item
+            while(at < n) {
+                item := lines[at];
+                item_trimmed := item.trim();
+                mark : long = list_mark(item_trimmed);
+                if(mark == 0) { break; }
+                words := item_trimmed.substring(mark);
+                bullet := "• ";
+                if(item_trimmed.at(0) >= '0' && item_trimmed.at(0) <= '9') { bullet = item_trimmed.substring(0, mark); }
+                at++;
+                while(at < n && lines[at].trim().size() > 0 && list_mark(lines[at].trim()) == 0 && indent_of(lines[at]) > indent_of(item)) {
+                    words = words + " " + lines[at].trim();
+                    at++;
+                }
+                entry := new text(bullet);
+                entry.append_text(line_of(words));
+                made.add(new padding(entry, 0, 0, 0, indent_of(item) + 1));
+            }
+        }
+        return made;
+    }
+}
+
+/**
+ * A markdown document in an app: markdown("# Title\n\nSome *text*."). update(source) shows another document;
+ * put it in scroll { } when it may be longer than its room.
+ */
+class markdown base static_text {
+    protected source_text : string = "";
+
+    init { kind("markdown"); }
+
+    markdown(source_text: string) {
+        self->source_text = source_text;
+        thing = markdown_text.read(source_text);
+    }
+
+    /** another document */
+    def update_source(source_text: string) : self {
+        self->source_text = source_text;
+        update(markdown_text.read(source_text));
+        return self;
+    }
+
+    /** the markdown it shows */
+    def source() : string { return source_text; }
+}
+
+/** a markdown document */
+@suppress("W1001")
+def markdown(source_text: string) : markdown { return add<markdown>(new markdown(source_text)); }

@@ -1,0 +1,212 @@
+mod terminal;
+
+import ( std.io, std.io.console )
+
+/**
+ * Works out the look of every widget from the style sheets. For one widget: the rules of the built-in sheet that
+ * pick it, then the rules of the app's sheet, each set from the least to the most specific selector, then what was
+ * set on the widget itself. Only widgets that asked for it (restyle()) and the widgets inside them are worked out
+ * again. Everything is static.
+ */
+class styler {
+    private static def before(a: css_match, a_level: long, b: css_match, b_level: long) : bool {
+        if(a_level != b_level) { return a_level < b_level; }
+        if(a.weight != b.weight) { return a.weight < b.weight; }
+        return a.order < b.order;
+    }
+
+    /** the look of `w` and of everything inside it, where it is asked for (`all`: everywhere) */
+    static def restyle(w: widget, running: app, behind: color, inherited_text: color, all: bool) {
+        again : bool = all || w.needs_style;
+        if(again) {
+            found := new list<css_match>();
+            levels := new list<long>();
+            running.built_in_styles().collect(w, found);
+            while(levels.size() < found.size()) { levels.add(0); }
+            running.own_styles().collect(w, found);
+            while(levels.size() < found.size()) { levels.add(1); }
+            // from the weakest to the strongest (few entries: sorted by insertion)
+            for(i : long = 1; i < found.size(); i++) {
+                at : long = i;
+                while(at > 0 && before(found.at(at), levels.at(at), found.at(at - 1), levels.at(at - 1))) {
+                    found.swap(at, at - 1);
+                    levels.swap(at, at - 1);
+                    at--;
+                }
+            }
+            look := new styling();
+            // a declaration marked !important is kept back and applied after everything else
+            late_names := new list<string>();
+            late_values := new list<string>();
+            for(i : long = 0; i < found.size(); i++) {
+                rule := found.at(i).rule;
+                sheet : stylesheet = running.built_in_styles();
+                if(levels.at(i) == 1) { sheet = running.own_styles(); }
+                for(k : long = 0; k < rule.names.size(); k++) {
+                    value := sheet.with_variables(rule.values.at(k));
+                    if(io_strings.ends_with(value, "!important")) {
+                        late_names.add(rule.names.at(k));
+                        late_values.add(value.drop_last(10).trim());
+                    } else { look.apply(rule.names.at(k), value); }
+                }
+            }
+            for(k : long = 0; k < w.own_names.size(); k++) {
+                look.apply(w.own_names.at(k), running.own_styles().with_variables(w.own_values.at(k)));
+            }
+            for(k : long = 0; k < late_names.size(); k++) { look.apply(late_names.at(k), late_values.at(k)); }
+            look.finish(new style_context(running.colors(), running.own_styles(), behind, inherited_text));
+            w.look = look;
+            w.needs_style = false;
+        }
+        foreach(child in w.children) {
+            restyle(child, running, w.look.background, w.look.color, again);
+        }
+    }
+}
+
+/**
+ * Paints the widgets into a frame: for each widget its background, its border with the titles, its content, the
+ * widgets inside it (those of later layers last, so they lie on top) and its scrollbars. A widget is cut to the
+ * content room of the widget around it. Everything is static.
+ */
+class painter {
+    /** paints `w` and everything inside it; `room` is the canvas of what `w` is inside */
+    static def paint(w: widget, room: canvas) {
+        look := w.look;
+        if(!look.display || !look.visible || w.wide <= 0 || w.tall <= 0) { return; }
+        box := room.window(w.x, w.y, w.wide, w.tall);
+        if(box.is_hidden()) { return; }
+        box.under = look.text_look();
+        if(look.has_background) { box.clear(); }
+        borders(w, box);
+
+        inner := room.window(w.content_x, w.content_y, w.content_wide, w.content_tall);
+        // (cut to the widget too: a widget smaller than its border leaves no content room)
+        inner = box.window(w.content_x, w.content_y, w.content_wide, w.content_tall);
+        inner.under = box.under;
+        content := inner.moved(0 - w.scroll_x, 0 - w.scroll_y);
+        content.width = w.virtual_wide;
+        content.height = w.virtual_tall;
+        w.paint(content);
+
+        later : bool = false;
+        foreach(child in w.children) {
+            if(child.look.layer.size() > 0) { later = true; continue; }
+            paint(child, inner);
+        }
+        if(later) {
+            foreach(child in w.children) {
+                if(child.look.layer.size() > 0) { paint(child, inner); }
+            }
+        }
+        scrollbars(w, box);
+        if(w.is_loading) {
+            box.tint(0, 0, w.wide, w.tall, style.of().dim());
+            shapes := code_points.of("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏");
+            step : long = (nano_time() / 80000000) % sizeof(shapes);
+            box.points((w.wide - 1) / 2, (w.tall - 1) / 2, new long[] { shapes[step] }, style.of_color(app.now().colors().color("primary")).bold());
+        }
+        if(look.tint != null && look.tint_amount > 0) {
+            box.tint(0, 0, w.wide, w.tall, style.of_background(look.background.blend(look.tint!!, look.tint_amount)));
+        }
+    }
+
+    private static def edge_look(shade: color?, look: styling) : style {
+        if(shade == null) { return style.of_color(look.color).on(look.background).bold(false); }
+        return style.of_color(shade!!).on(look.background).bold(false);
+    }
+
+    private static def borders(w: widget, box: canvas) {
+        look := w.look;
+        if(!look.has_border()) { return; }
+        top : bool = look.border_top.size() > 0;
+        right : bool = look.border_right.size() > 0;
+        bottom : bool = look.border_bottom.size() > 0;
+        left : bool = look.border_left.size() > 0;
+        last_x : long = w.wide - 1;
+        last_y : long = w.tall - 1;
+        if(top) {
+            chars := border_chars.of(look.border_top);
+            shade := edge_look(look.border_top_color, look);
+            box.across(0, 0, w.wide, chars[1], shade);
+            if(left) { box.fill(0, 0, 1, 1, chars[0], shade); }
+            if(right) { box.fill(last_x, 0, 1, 1, chars[2], shade); }
+            words(w.border_title, look.border_title_align, look.border_title_look, 0, w, box, shade);
+        }
+        if(bottom) {
+            chars := border_chars.of(look.border_bottom);
+            shade := edge_look(look.border_bottom_color, look);
+            box.across(0, last_y, w.wide, chars[6], shade);
+            if(left) { box.fill(0, last_y, 1, 1, chars[5], shade); }
+            if(right) { box.fill(last_x, last_y, 1, 1, chars[7], shade); }
+            words(w.border_subtitle, look.border_subtitle_align, look.border_subtitle_look, last_y, w, box, shade);
+        }
+        from : long = 0;
+        to : long = w.tall;
+        if(top) { from = 1; }
+        if(bottom) { to = w.tall - 1; }
+        if(left) {
+            chars := border_chars.of(look.border_left);
+            box.down(0, from, to - from, chars[3], edge_look(look.border_left_color, look));
+        }
+        if(right) {
+            chars := border_chars.of(look.border_right);
+            box.down(last_x, from, to - from, chars[4], edge_look(look.border_right_color, look));
+        }
+    }
+
+    /** the title or subtitle in a border line */
+    private static def words(said: string, how: string, own: style?, row: long, w: widget, box: canvas, shade: style) {
+        if(said.size() == 0 || w.wide < 6) { return; }
+        room : long = w.wide - 4;
+        shown := new text(said).truncate(room - 2, "ellipsis", false).plain();
+        shown = " " + shown + " ";
+        size : long = cells.cell_len(shown);
+        at : long = 2;
+        if(how == "center") { at = (w.wide - size) / 2; }
+        else if(how == "right") { at = w.wide - 2 - size; }
+        in_look : style = shade;
+        if(own != null) { in_look = shade.combine(own); }
+        box.text(at, row, shown, in_look);
+    }
+
+    private static def scrollbars(w: widget, box: canvas) {
+        if(!w.bar_down && !w.bar_across) { return; }
+        look := w.look;
+        colors := app.now().colors();
+        track : color = colors.color("scrollbar-background");
+        thumb : color = colors.color("scrollbar");
+        if(look.scrollbar_background != null) { track = look.scrollbar_background!!; }
+        if(look.scrollbar_color != null) { thumb = look.scrollbar_color!!; }
+        if(w.has_focus_within() || w.hovered()) { thumb = colors.color("scrollbar-hover"); }
+        left : long = w.content_x - w.x;
+        top : long = w.content_y - w.y;
+        if(w.bar_down) {
+            column : long = left + w.content_wide;
+            length : long = w.content_tall;
+            box.fill(column, top, look.scrollbar_size_y, length, style.of_background(track));
+            if(length > 0 && w.virtual_tall > 0) {
+                size : long = length * length / w.virtual_tall;
+                if(size < 1) { size = 1; }
+                if(size > length) { size = length; }
+                at : long = 0;
+                if(w.max_scroll_y() > 0) { at = (length - size) * w.scroll_y / w.max_scroll_y(); }
+                box.fill(column, top + at, look.scrollbar_size_y, size, style.of_background(thumb));
+            }
+        }
+        if(w.bar_across) {
+            row : long = top + w.content_tall;
+            length : long = w.content_wide;
+            box.fill(left, row, length, look.scrollbar_size_x, style.of_background(track));
+            if(length > 0 && w.virtual_wide > 0) {
+                size : long = length * length / w.virtual_wide;
+                if(size < 1) { size = 1; }
+                if(size > length) { size = length; }
+                at : long = 0;
+                if(w.max_scroll_x() > 0) { at = (length - size) * w.scroll_x / w.max_scroll_x(); }
+                box.fill(left + at, row, size, look.scrollbar_size_x, style.of_background(thumb));
+            }
+            if(w.bar_down) { box.fill(left + w.content_wide, row, look.scrollbar_size_y, look.scrollbar_size_x, style.of_background(track)); }
+        }
+    }
+}

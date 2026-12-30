@@ -1,0 +1,123 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * Colours for a line of source code: its keywords, texts in quotes, numbers and comments. Not a parser - it reads
+ * one line at a time - but enough to make code readable in a text_area or a log.
+ *
+ *     text_area().language("sharp");                           // also python, javascript, json, c, go, rust, shell
+ *     text_area().colors(code_colors.keywords("select", "from", "where").comments("--").colorer());
+ *     code_colors.of("python").line("def f(): return 1  # one")       a text with its colours
+ *
+ * A text in double or single quotes (and backticks where the language has them) is one colour to its closing quote
+ * on the same line; a comment runs from its mark to the end of the line.
+ */
+class code_colors {
+    protected words := new list<string>();
+    protected comment_mark : string = "//";
+    protected quotes : string = "\"'";
+
+    /** the colours for a language by its name; an unknown name gives texts, numbers and // comments only */
+    static def of(language: string) : code_colors {
+        made := new code_colors();
+        name := language.to_lower();
+        if(name == "sharp") {
+            made.add("mod import class interface enum def return if else when for foreach while do break continue new self base override static private protected public const excuse stable mutate alias init operator try catch finally throw lock is as in null true false tests test with apply get set local inline");
+            made.quotes = "\"'`";
+        } else if(name == "python") {
+            made.add("def class return if elif else for while in not and or is None True False import from as with try except finally raise lambda yield pass break continue global nonlocal async await assert del");
+            made.comment_mark = "#";
+        } else if(name == "javascript" || name == "typescript") {
+            made.add("function const let var return if else for while do break continue new this class extends import export from default async await try catch finally throw typeof instanceof null undefined true false switch case of in interface type");
+            made.quotes = "\"'`";
+        } else if(name == "json") {
+            made.add("true false null");
+        } else if(name == "c" || name == "cpp" || name == "c++") {
+            made.add("int long char double float void unsigned signed short struct union enum typedef static const return if else for while do break continue switch case default sizeof class public private protected virtual new delete namespace using template true false nullptr NULL include define");
+        } else if(name == "go") {
+            made.add("package import func return if else for range switch case default break continue go defer chan select struct interface type var const map nil true false");
+            made.quotes = "\"'`";
+        } else if(name == "rust") {
+            made.add("fn let mut return if else for while loop match break continue struct enum impl trait pub use mod crate self super as in ref move async await dyn where type const static unsafe true false");
+        } else if(name == "shell" || name == "bash" || name == "sh") {
+            made.add("if then else elif fi for in do done while case esac function return exit export local echo cd");
+            made.comment_mark = "#";
+        }
+        return made;
+    }
+
+    /** colours for these keywords (texts, numbers and // comments too) */
+    static def keywords(words: string...) : code_colors {
+        made := new code_colors();
+        foreach(word in words) { made.words.add(word); }
+        return made;
+    }
+
+    private def add(spaced: string) {
+        foreach(word in spaced.split(" ")) { words.add(word); }
+    }
+
+    /** the mark a comment starts with ("//", "#", "--") */
+    def comments(mark: string) : self {
+        comment_mark = mark;
+        return self;
+    }
+
+    private static def is_word(p: long) : bool {
+        return (p >= '0' && p <= '9') || (p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || p == '_';
+    }
+
+    /** `source`, one line of code, as a text with its colours */
+    def line(source: string) : text {
+        made := new text(source);
+        points := code_points.of(source);
+        n : long = sizeof(points);
+        mark := code_points.of(comment_mark);
+        quote_marks := code_points.of(quotes);
+        keyword := style.of().color("bright_magenta").bold();
+        quoted := style.of().color("green");
+        number := style.of().color("bright_cyan");
+        comment := style.of().color("bright_black").italic();
+        at : long = 0;
+        while(at < n) {
+            p : long = points[at];
+            if(sizeof(mark) > 0 && code_points.find(points, mark, at) == at) {
+                made.stylize(comment, at, n);
+                break;
+            }
+            if(code_points.contains(quote_marks, p)) {
+                end : long = at + 1;
+                while(end < n && points[end] != p) {
+                    if(points[end] == '\\') { end++; }
+                    end++;
+                }
+                if(end >= n) { end = n - 1; }
+                made.stylize(quoted, at, end + 1);
+                at = end + 1;
+                continue;
+            }
+            if(p >= '0' && p <= '9' && (at == 0 || !is_word(points[at - 1]))) {
+                end : long = at;
+                while(end < n && (is_word(points[end]) || points[end] == '.')) { end++; }
+                made.stylize(number, at, end);
+                at = end;
+                continue;
+            }
+            if(is_word(p)) {
+                end : long = at;
+                while(end < n && is_word(points[end])) { end++; }
+                if(words.contains(code_points.to_string(points, at, end))) { made.stylize(keyword, at, end); }
+                at = end;
+                continue;
+            }
+            at++;
+        }
+        return made;
+    }
+
+    /** this as the block a text_area's colors(...) takes */
+    def colorer() : (string)(text) {
+        return { source -> line(source) };
+    }
+}

@@ -1,0 +1,486 @@
+mod terminal;
+
+import ( std.io )
+
+/** A place in a text_area: a line and a character of it. */
+class text_place {
+    row : long = 0;
+    column : long = 0;
+
+    text_place(row: long, column: long) {
+        self->row = row;
+        self->column = column;
+    }
+
+    def same(other: text_place) : bool { return row == other.row && column == other.column; }
+    def before(other: text_place) : bool { return row < other.row || (row == other.row && column < other.column); }
+}
+
+/** What a text_area keeps to take a change back: the text and where the cursor was. */
+class text_snapshot {
+    words : string;
+    row : long;
+    column : long;
+
+    text_snapshot(words: string, row: long, column: long) {
+        self->words = words;
+        self->row = row;
+        self->column = column;
+    }
+}
+
+/**
+ * Text of many lines to edit.
+ *
+ *     notes := text_area().id("notes");
+ *     notes.value("first line\nsecond line");
+ *     text_area("Write here ...").line_numbers().when_changed { words -> save(words); };
+ *     app.one<text_area>("notes").value()
+ *
+ * Keys: typing, Enter for a new line (with the indentation of the line before), the arrows, home, end, page up,
+ * page down, ctrl+home, ctrl+end, ctrl+left and ctrl+right by words; shift with any of them selects; backspace,
+ * delete, ctrl+w (the word before), ctrl+k (to the end of the line), ctrl+a (everything); ctrl+z takes a change
+ * back, ctrl+y does it again; ctrl+c copies the selection, ctrl+x cuts it, ctrl+v puts the copied text in. Tab
+ * goes to the next widget, unless tab_indents() was said. A click puts the cursor, dragging selects, pasted text
+ * goes in at the cursor. read_only() shows text that cannot be changed. colors { line -> a_text } gives each line
+ * its colours (for highlighting source code). It sends "text_area.changed".
+ */
+class text_area base widget {
+    protected lines := new list<list<long> >();
+    protected at := new text_place(0, 0);
+    protected anchor : text_place? = null;
+    protected wanted_column : long = -1;
+    protected hint : string = "";
+    protected numbered : bool = false;
+    protected locked : bool = false;
+    protected tab_types : bool = false;
+    protected changed_actions := new list<(string)()>();
+    protected painter_of_lines : (string)(text)? = null;
+    protected undo_stack := new list<text_snapshot>();
+    protected redo_stack := new list<text_snapshot>();
+
+    init {
+        kind("text_area");
+        focusable = true;
+        lines.add(new list<long>());
+    }
+
+    text_area() { }
+
+    text_area(hint: string) {
+        self->hint = hint;
+    }
+
+    /** the whole text, its lines joined by line ends */
+    def value() : string {
+        parts := new list<string>();
+        foreach(line in lines) {
+            if(line.is_empty()) { parts.add(""); } else { parts.add(code_points.to_string(line.to_array())); }
+        }
+        return io_strings.join(parts, "\n");
+    }
+
+    /** this text in place of what is there, the cursor at its start */
+    def value(words: string) : self {
+        put_text(words);
+        at = new text_place(0, 0);
+        anchor = null;
+        undo_stack.clear();
+        redo_stack.clear();
+        was_changed();
+        return self;
+    }
+
+    private def put_text(words: string) {
+        lines.clear();
+        foreach(one in words.replace_all("\r\n", "\n").split("\n")) {
+            line := new list<long>();
+            foreach(p in code_points.of(one)) { line.add(p); }
+            lines.add(line);
+        }
+        if(lines.is_empty()) { lines.add(new list<long>()); }
+    }
+
+    /** line numbers down the left side */
+    def line_numbers() : self { numbered = true; relayout(); return self; }
+    /** shown, selectable, not changeable */
+    def read_only() : self { locked = true; return self; }
+    /** the Tab key types four spaces (Shift+Tab still goes to the widget before) */
+    def tab_indents() : self { tab_types = true; return self; }
+    /** `how` gives a line of the text its colours */
+    def colors(how: (string)(text)) : self { painter_of_lines = how; refresh(); return self; }
+    def when_changed(action: (string)()) : self { changed_actions.add(action); return self; }
+    /** the colours of a programming language: "sharp", "python", "javascript", "json", "c", "go", "rust", "shell" */
+    def language(name: string) : self { return colors(code_colors.of(name).colorer()); }
+
+    def line_count() : long { return lines.size(); }
+    /** the line and the character the cursor is at */
+    def cursor_row() : long { return at.row; }
+    def cursor_column() : long { return at.column; }
+
+    /** the selected text, or "" */
+    def selected_text() : string {
+        if(anchor == null || anchor!!.same(at)) { return ""; }
+        from := first_of(anchor!!, at);
+        to := last_of(anchor!!, at);
+        parts := new list<string>();
+        for(row : long = from.row; row <= to.row; row++) {
+            line := lines.at(row);
+            start : long = 0;
+            end : long = line.size();
+            if(row == from.row) { start = from.column; }
+            if(row == to.row) { end = to.column; }
+            parts.add(code_points.to_string(line.to_array(), start, end));
+        }
+        return io_strings.join(parts, "\n");
+    }
+
+    private static def first_of(a: text_place, b: text_place) : text_place { if(a.before(b)) { return a; } return b; }
+    private static def last_of(a: text_place, b: text_place) : text_place { if(a.before(b)) { return b; } return a; }
+
+    private def remember() {
+        undo_stack.add(new text_snapshot(value(), at.row, at.column));
+        if(undo_stack.size() > 200) { undo_stack.pop_first(); }
+        redo_stack.clear();
+    }
+
+    /** takes the last change back */
+    def undo() : self {
+        if(undo_stack.is_empty()) { return self; }
+        redo_stack.add(new text_snapshot(value(), at.row, at.column));
+        back := undo_stack.pop_last();
+        put_text(back.words);
+        at = new text_place(back.row, back.column);
+        anchor = null;
+        was_changed();
+        return self;
+    }
+
+    /** does again what undo() took back */
+    def redo() : self {
+        if(redo_stack.is_empty()) { return self; }
+        undo_stack.add(new text_snapshot(value(), at.row, at.column));
+        again := redo_stack.pop_last();
+        put_text(again.words);
+        at = new text_place(again.row, again.column);
+        anchor = null;
+        was_changed();
+        return self;
+    }
+
+    protected def was_changed() {
+        words := value();
+        foreach(action in changed_actions) { action(words); }
+        post("changed", "", lines.size());
+        relayout();
+        show_cursor();
+    }
+
+    private def delete_selection() : bool {
+        if(anchor == null || anchor!!.same(at)) { anchor = null; return false; }
+        from := first_of(anchor!!, at);
+        to := last_of(anchor!!, at);
+        first := lines.at(from.row);
+        last := lines.at(to.row);
+        kept := new list<long>();
+        for(i : long = 0; i < from.column; i++) { kept.add(first.at(i)); }
+        for(i : long = to.column; i < last.size(); i++) { kept.add(last.at(i)); }
+        lines.remove_range(from.row, to.row + 1);
+        lines.insert(from.row, kept);
+        at = new text_place(from.row, from.column);
+        anchor = null;
+        return true;
+    }
+
+    /** puts `words` in at the cursor, in place of the selection */
+    def insert(words: string) : self {
+        if(locked) { return self; }
+        remember();
+        delete_selection();
+        pieces := words.replace_all("\r\n", "\n").replace_all("\r", "\n").split("\n");
+        for(k : long = 0; k < sizeof(pieces); k++) {
+            if(k > 0) { break_line(); }
+            line := lines.at(at.row);
+            foreach(p in code_points.of(pieces[k])) {
+                if(p == 9) {
+                    for(s : long = 0; s < 4; s++) { line.insert(at.column, 32); at.column++; }
+                    continue;
+                }
+                if(p < 32) { continue; }
+                line.insert(at.column, p);
+                at.column++;
+            }
+        }
+        wanted_column = -1;
+        was_changed();
+        return self;
+    }
+
+    private def break_line() {
+        line := lines.at(at.row);
+        rest := new list<long>();
+        for(i : long = at.column; i < line.size(); i++) { rest.add(line.at(i)); }
+        line.remove_range(at.column, line.size());
+        lines.insert(at.row + 1, rest);
+        at = new text_place(at.row + 1, 0);
+    }
+
+    private static def is_word(p: long) : bool {
+        return (p >= '0' && p <= '9') || (p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || p == '_' || p > 127;
+    }
+
+    private def word_left() : text_place {
+        if(at.column == 0) {
+            if(at.row == 0) { return new text_place(0, 0); }
+            return new text_place(at.row - 1, lines.at(at.row - 1).size());
+        }
+        line := lines.at(at.row);
+        column : long = at.column;
+        while(column > 0 && !is_word(line.at(column - 1))) { column--; }
+        while(column > 0 && is_word(line.at(column - 1))) { column--; }
+        return new text_place(at.row, column);
+    }
+
+    private def word_right() : text_place {
+        line := lines.at(at.row);
+        if(at.column >= line.size()) {
+            if(at.row >= lines.size() - 1) { return new text_place(at.row, line.size()); }
+            return new text_place(at.row + 1, 0);
+        }
+        column : long = at.column;
+        while(column < line.size() && !is_word(line.at(column))) { column++; }
+        while(column < line.size() && is_word(line.at(column))) { column++; }
+        return new text_place(at.row, column);
+    }
+
+    private def move(row: long, column: long, selecting: bool, keep_column: bool) {
+        if(selecting) { if(anchor == null) { anchor = new text_place(at.row, at.column); } } else { anchor = null; }
+        if(row < 0) { row = 0; column = 0; }
+        if(row >= lines.size()) { row = lines.size() - 1; column = lines.at(row).size(); }
+        if(column < 0) { column = 0; }
+        if(column > lines.at(row).size()) { column = lines.at(row).size(); }
+        at = new text_place(row, column);
+        if(!keep_column) { wanted_column = -1; }
+        show_cursor();
+        refresh();
+    }
+
+    private def gutter() : long {
+        if(!numbered) { return 0; }
+        return ("" + lines.size()).size() + 1;
+    }
+
+    private def cells_to(row: long, column: long) : long {
+        line := lines.at(row);
+        total : long = 0;
+        for(i : long = 0; i < column && i < line.size(); i++) {
+            w : long = cells.width_of(line.at(i));
+            if(w > 0) { total += w; }
+        }
+        return total;
+    }
+
+    private def show_cursor() {
+        if(content_tall <= 0) { return; }
+        down : long = scroll_y;
+        across : long = scroll_x;
+        if(at.row < down) { down = at.row; }
+        else if(at.row >= down + content_tall) { down = at.row - content_tall + 1; }
+        left : long = gutter() + cells_to(at.row, at.column);
+        if(left - gutter() < across) { across = left - gutter(); }
+        else if(left >= across + content_wide) { across = left - content_wide + 1; }
+        scroll_to(across, down);
+    }
+
+    override def on_resize() { show_cursor(); }
+
+    /** copies the selection (to the app's clipboard and, where the terminal allows it, the system's) */
+    def copy() : self {
+        chosen := selected_text();
+        if(chosen.size() > 0) { app.now().copy(chosen); }
+        return self;
+    }
+
+    override def on_key(e: key_event) {
+        key := e.key;
+        selecting : bool = false;
+        if(!e.is_printable()) {
+            if(io_strings.starts_with(key, "shift+")) { selecting = true; key = key.substring(6); }
+            else if(key.contains("+shift+")) { selecting = true; key = key.replace_all("shift+", ""); }
+        }
+        handled : bool = true;
+        if(key == "left") {
+            if(at.column > 0) { move(at.row, at.column - 1, selecting, false); }
+            else if(at.row > 0) { move(at.row - 1, lines.at(at.row - 1).size(), selecting, false); }
+            else { move(0, 0, selecting, false); }
+        }
+        else if(key == "right") {
+            if(at.column < lines.at(at.row).size()) { move(at.row, at.column + 1, selecting, false); }
+            else if(at.row < lines.size() - 1) { move(at.row + 1, 0, selecting, false); }
+            else { move(at.row, at.column, selecting, false); }
+        }
+        else if(key == "up" || key == "down" || key == "pageup" || key == "pagedown") {
+            if(wanted_column < 0) { wanted_column = at.column; }
+            step : long = 1;
+            if(key == "pageup" || key == "pagedown") { step = content_tall; if(step < 1) { step = 1; } }
+            if(key == "up" || key == "pageup") { step = 0 - step; }
+            row : long = at.row + step;
+            if(row < 0) { row = 0; }
+            if(row >= lines.size()) { row = lines.size() - 1; }
+            move(row, wanted_column, selecting, true);
+        }
+        else if(key == "home") { move(at.row, 0, selecting, false); }
+        else if(key == "end") { move(at.row, lines.at(at.row).size(), selecting, false); }
+        else if(key == "ctrl+home") { move(0, 0, selecting, false); }
+        else if(key == "ctrl+end") { move(lines.size() - 1, lines.last().size(), selecting, false); }
+        else if(key == "ctrl+left") { to := word_left(); move(to.row, to.column, selecting, false); }
+        else if(key == "ctrl+right") { to := word_right(); move(to.row, to.column, selecting, false); }
+        else if(key == "ctrl+a") { anchor = new text_place(0, 0); at = new text_place(lines.size() - 1, lines.last().size()); refresh(); }
+        else if(key == "ctrl+c") { if(selected_text().size() > 0) { copy(); } else { handled = false; } }
+        else if(locked) { handled = false; }
+        else if(key == "ctrl+x") { if(selected_text().size() > 0) { copy(); remember(); delete_selection(); was_changed(); } }
+        else if(key == "ctrl+v") { insert(app.now().clipboard()); }
+        else if(key == "ctrl+z") { undo(); }
+        else if(key == "ctrl+y") { redo(); }
+        else if(key == "enter") {
+            remember();
+            delete_selection();
+            line := lines.at(at.row);
+            indent : long = 0;
+            while(indent < line.size() && indent < at.column && line.at(indent) == 32) { indent++; }
+            break_line();
+            for(i : long = 0; i < indent; i++) { lines.at(at.row).insert(0, 32); }
+            at.column = indent;
+            was_changed();
+        }
+        else if(key == "backspace") {
+            remember();
+            if(!delete_selection()) {
+                if(at.column > 0) { lines.at(at.row).remove_at(at.column - 1); at.column--; }
+                else if(at.row > 0) {
+                    above := lines.at(at.row - 1);
+                    joined_at : long = above.size();
+                    above.add_all(lines.at(at.row));
+                    lines.remove_at(at.row);
+                    at = new text_place(at.row - 1, joined_at);
+                }
+            }
+            was_changed();
+        }
+        else if(key == "delete") {
+            remember();
+            if(!delete_selection()) {
+                line := lines.at(at.row);
+                if(at.column < line.size()) { line.remove_at(at.column); }
+                else if(at.row < lines.size() - 1) { line.add_all(lines.at(at.row + 1)); lines.remove_at(at.row + 1); }
+            }
+            was_changed();
+        }
+        else if(key == "ctrl+w") {
+            remember();
+            if(!delete_selection()) { anchor = word_left(); delete_selection(); }
+            was_changed();
+        }
+        else if(key == "ctrl+k") {
+            remember();
+            line := lines.at(at.row);
+            line.remove_range(at.column, line.size());
+            anchor = null;
+            was_changed();
+        }
+        else if(key == "tab" && tab_types) { insert("    "); }
+        else if(e.is_printable()) { insert(e.character); }
+        else { handled = false; }
+        if(handled) { e.stop(); } else { base->on_key(e); }
+    }
+
+    override def on_paste(e: paste_event) {
+        insert(e.text);
+        e.stop();
+    }
+
+    private def place_at(e: mouse_event) : text_place {
+        row : long = e.y - (content_y - y) + scroll_y;
+        if(row < 0) { row = 0; }
+        if(row >= lines.size()) { row = lines.size() - 1; }
+        target : long = e.x - (content_x - x) + scroll_x - gutter();
+        line := lines.at(row);
+        column : long = 0;
+        used : long = 0;
+        while(column < line.size()) {
+            w : long = cells.width_of(line.at(column));
+            if(w < 0) { w = 0; }
+            if(used + w > target) { break; }
+            used += w;
+            column++;
+        }
+        return new text_place(row, column);
+    }
+
+    override def on_mouse(e: mouse_event) {
+        if(e.kind == "down" && e.button == 1) {
+            to := place_at(e);
+            move(to.row, to.column, e.shift, false);
+            e.stop();
+        } else if(e.kind == "move" && e.button == 1) {
+            to := place_at(e);
+            move(to.row, to.column, true, false);
+            e.stop();
+        }
+    }
+
+    override def content_width() : long {
+        widest : long = 0;
+        for(row : long = 0; row < lines.size(); row++) {
+            size : long = cells_to(row, lines.at(row).size());
+            if(size > widest) { widest = size; }
+        }
+        return widest + 1 + gutter();
+    }
+
+    override def content_height(wide: long) : long {
+        return lines.size();
+    }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        if(lines.size() == 1 && lines.at(0).is_empty() && hint.size() > 0) {
+            c.text(gutter(), 0, hint, style.of_color(colors.color("text-muted")));
+        }
+        chosen := style.of_background(colors.color("selection"));
+        numbers := style.of_color(colors.color("text-disabled"));
+        from : text_place? = null;
+        to : text_place? = null;
+        if(anchor != null && !anchor!!.same(at)) { from = first_of(anchor!!, at); to = last_of(anchor!!, at); }
+        left : long = gutter();
+        last : long = c.last_seen();
+        for(row : long = c.first_seen(); row <= last && row < lines.size(); row++) {
+            line := lines.at(row);
+            if(numbered) { c.text(0, row, ("" + (row + 1)).pad_start((left - 1) as int), numbers); }
+            if(painter_of_lines != null && line.is_not_empty()) {
+                c.line(left, row, painter_of_lines!!(code_points.to_string(line.to_array())).render_segments(""));
+            } else if(line.is_not_empty()) {
+                c.points(left, row, line.to_array(), null);
+            }
+            if(from != null && row >= from!!.row && row <= to!!.row) {
+                start : long = 0;
+                end : long = line.size();
+                if(row == from!!.row) { start = from!!.column; }
+                if(row == to!!.row) { end = to!!.column; }
+                span : long = cells_to(row, end) - cells_to(row, start);
+                if(row < to!!.row) { span++; }
+                c.tint(left + cells_to(row, start), row, span, 1, chosen);
+            }
+        }
+        if(has_focus()) {
+            c.tint(left + cells_to(at.row, at.column), at.row, 1, 1, style.of().reverse());
+        }
+    }
+}
+
+/** text of many lines to edit */
+@suppress("W1001")
+def text_area() : text_area { return add<text_area>(new text_area()); }
+/** text of many lines to edit; `hint` shows while it is empty */
+@suppress("W1001")
+def text_area(hint: string) : text_area { return add<text_area>(new text_area(hint)); }

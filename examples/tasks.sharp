@@ -1,0 +1,63 @@
+mod terminal.examples.tasks;
+
+import ( terminal )
+
+/**
+ * A to-do list: type a task and press Enter to add it, Space ticks one off, Delete asks before it removes one.
+ * It shows the pieces most apps are made of: a style sheet, states, an input, a list, a dialog, notes and key bindings.
+ */
+class tasks base app {
+    open := state(0);
+
+    override def css() : string {
+        return `
+            #new { margin: 1 2 0 2; }
+            #list { margin: 1 2; height: 1fr; }
+            #count { dock: bottom; width: 100%; padding: 0 2; color: text-muted; }
+        `;
+    }
+
+    override def compose() {
+        header("Tasks");
+        input("What needs doing?").id("new").when_submitted { words -> add_task(words); };
+        selection_list { option("Read the guide"); option("Write an app"); }.id("list")
+            .when_changed { at -> count_open(); };
+        footer();
+        label { "" + open.value + " to do" }.id("count");
+        bind("delete", "Remove") { remove_task(); };
+        bind("ctrl+q", "Quit") { quit(); };
+        count_open();
+    }
+
+    def list() : selection_list {
+        return one<selection_list>("list");
+    }
+
+    def count_open() {
+        open.value = list().size() - list().ticked().size();
+    }
+
+    def add_task(words: string) {
+        if(words.trim().size() == 0) { return; }
+        list().add(markup.escape(words.trim()));
+        one<input>("new").clear();
+        count_open();
+        notify("Added: " + markup.escape(words.trim()), "success", 2);
+    }
+
+    def remove_task() {
+        at : long = list().highlighted();
+        if(at < 0) { return; }
+        words := list().highlighted_text();
+        confirm("Remove \"" + words + "\"?") { yes ->
+            if(yes) {
+                list().remove_option(at);
+                count_open();
+            }
+        };
+    }
+}
+
+def main() {
+    new tasks().run();
+}

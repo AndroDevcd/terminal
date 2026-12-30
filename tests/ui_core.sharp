@@ -1,0 +1,344 @@
+mod terminal_tests_ui_core;
+
+import ( std.testing, std.io, terminal, terminal_tests_support )
+
+/**
+ * terminal.ui: the parts under the widgets - what a terminal's bytes mean, what is written for a changed screen,
+ * markup, style sheets, the layout, states, bindings, screens and timers.
+ */
+
+/** the names of the keys `bytes` are, joined by spaces (\v stands for the escape character) */
+def keys_of(bytes: string) : string {
+    reader := new key_reader();
+    names := new list<string>();
+    all := reader.feed(esc(bytes));
+    all.add_all(reader.flush());
+    foreach(e in all) {
+        if(e is key_event) { names.add((e as key_event).key); }
+        else if(e is mouse_event) {
+            m := e as mouse_event;
+            names.add(m.kind + "@" + m.screen_x + "," + m.screen_y + "b" + m.button);
+        }
+        else if(e is paste_event) { names.add("paste:" + (e as paste_event).text); }
+        else if(e is focus_event) { names.add("focus"); }
+    }
+    return io_strings.join(names, " ");
+}
+
+class boxes base app {
+    override def css() : string {
+        return `
+            #top { dock: top; width: 100%; height: 2; background: blue; }
+            #left { width: 10; }
+            #right { width: 2fr; }
+            #middle { width: 1fr; min-width: 5; }
+            .tall { height: 100%; }
+            #cells { grid-size: 3; grid-gutter: 1; height: 7; }
+            #cells label { width: 100%; height: 100%; background: green; }
+            #wide { column-span: 2; }
+            horizontal > label:focus { text-style: bold; }
+            #framed { border: round red; padding: 1 2; width: 20; height: 5; margin: 1; }
+            #list { height: 4; }
+        `;
+    }
+
+    override def compose() {
+        label("top").id("top");
+        horizontal {
+            label("L").id("left").classes("tall");
+            label("M").id("middle").classes("tall");
+            label("R").id("right").classes("tall");
+        }.id("row").height(3);
+        grid(3) {
+            label("a").id("a"); label("b").id("wide"); label("c").id("c"); label("d").id("d");
+        }.id("cells");
+        label("framed").id("framed").title("Title");
+        scroll {
+            for(i : long = 1; i <= 10; i++) { button("item " + i).id("item" + i).flat(); }
+        }.id("list");
+    }
+}
+
+class recomposer base app {
+    names := state(1);
+    composed : long = 0;
+
+    override def compose() {
+        composed++;
+        for(i : long = 1; i <= names.value; i++) { label("name " + i); }
+        button("more") { names.value += 1; }.id("more");
+    }
+}
+
+class second_screen base screen {
+    override def compose() {
+        label("second").id("second");
+        button("back") { dismiss(new string_box("done")); }.id("back");
+    }
+}
+
+class string_box {
+    words : string;
+    string_box(words: string) { self->words = words; }
+}
+
+class stacked base app {
+    got := "";
+    pressed := new list<string>();
+
+    override def compose() {
+        input("type").id("field");
+        button("open") { push(new second_screen()) { result -> got = (result!! as string_box).words; }; }.id("open");
+        footer();
+        bind("q", "Quit") { pressed.add("q"); };
+        bind("ctrl+s", "Save") { pressed.add("save"); }.priority();
+        bind("f1", "") { pressed.add("help"); };
+    }
+}
+
+class ticking base app {
+    ticks : long = 0;
+    once : long = 0;
+    handed : long = 0;
+
+    override def compose() {
+        label { "ticks " + ticks }.id("shown");
+    }
+
+    override def on_mount() {
+        every(1) { ticks++; find("shown")!!.refresh(); };
+        after(2.5) { once++; };
+    }
+}
+
+tests "terminal.ui" {
+    test "the bytes of a terminal become keys, mouse events, pastes and focus reports" {
+        failures := new list<string>();
+        rows := new string[] {
+            "plain letters", "aZ 5", "a Z space 5",
+            "control keys", "\t\r", "tab enter",
+            "ctrl and a letter", io_strings.from_char(3) + io_strings.from_char(19), "ctrl+c ctrl+s",
+            "backspace", io_strings.from_char(127), "backspace",
+            "the arrows", "\v[A\v[B\v[C\v[D", "up down right left",
+            "application arrows", "\vOA\vOH\vOP", "up home f1",
+            "home, end, delete, pages", "\v[H\v[F\v[3~\v[5~\v[6~", "home end delete pageup pagedown",
+            "function keys", "\v[15~\v[24~", "f5 f12",
+            "shift and ctrl held", "\v[1;2A\v[1;5C\v[1;6D\v[3;5~", "shift+up ctrl+right ctrl+shift+left ctrl+delete",
+            "shift+tab", "\v[Z", "shift+tab",
+            "alt and a letter", "\vx", "alt+x",
+            "a lone escape", "\v", "escape",
+            "a letter of two bytes", "é", "é",
+            "the mouse: press, drag, release", "\v[<0;5;3M\v[<32;6;3M\v[<0;6;3m", "down@4,2b1 move@5,2b1 up@5,2b1",
+            "the wheel and a move", "\v[<64;1;1M\v[<65;1;1M\v[<35;9;9M", "scroll_up@0,0b0 scroll_down@0,0b0 move@8,8b0",
+            "pasted text", "\v[200~two\rlines\v[201~x", "paste:two\nlines x",
+            "the window got the keyboard", "\v[I", "focus"
+        };
+        for(i : long = 0; i < sizeof(rows); i += 3) {
+            got := keys_of(rows[i + 1]);
+            if(got != rows[i + 2]) { note_failure(failures, rows[i], rows[i + 2], got); }
+        }
+        expect(failing(failures)).should_be("");
+    }
+
+    test "a sequence cut in two by the read waits for its rest" {
+        reader := new key_reader();
+        expect(reader.feed(esc("\v[")).size()).should_be(0);
+        expect_true(reader.is_waiting());
+        rest := reader.feed("A");
+        expect((rest.at(0) as key_event).key).should_be("up");
+    }
+
+    test "only the cells that changed are written" {
+        before := new frame(10, 2);
+        after_it := before.copy();
+        expect(after_it.changes(before)).should_be("");
+        after_it.put(3, 1, 'x', look_table.id_of(style.of().bold()));
+        after_it.put(4, 1, 'y', 0);
+        expect(unesc(after_it.changes(before))).should_be("\\e[2;4H\\e[0;1mx\\e[0my\\e[0m");
+        expect_true(after_it.changes(null).size() > 20);
+        expect(after_it.row_text(1).trim_end()).should_be("   xy");
+    }
+
+    test "a wide character takes two cells, and half of it is never left behind" {
+        f := new frame(6, 1);
+        c := new canvas(f);
+        c.text(0, 0, "a" + poo() + "b", null);
+        expect(f.point_at(2, 0)).should_be(frame.continued);
+        expect(f.row_text(0).trim_end()).should_be("a" + poo() + "b");
+        c.text(2, 0, "x", null);
+        expect(f.row_text(0).trim_end()).should_be("a xb");
+        c.area(0, 0, 2, 1).text(0, 0, "zzzz", null);
+        expect(f.row_text(0).trim_end()).should_be("zzxb");
+    }
+
+    test "markup: styles in brackets, closing tags, escapes, and brackets that are no style" {
+        colors_on();
+        failures := new list<string>();
+        rows := new string[] {
+            "a style and its end", "[bold]Done[/] ok", "Done ok",
+            "a named end", "[red]a[/red]b", "ab",
+            "two styles inside each other", "[bold][red]x[/][/]", "x",
+            "an escaped bracket", "a \\[b] c", "a [b] c",
+            "a number in brackets", "item [1]", "item [1]",
+            "an end without a start", "x[/]y", "x[/]y",
+            "an unclosed bracket", "a [b", "a [b"
+        };
+        for(i : long = 0; i < sizeof(rows); i += 3) {
+            got := markup.plain(rows[i + 1]);
+            if(got != rows[i + 2]) { note_failure(failures, rows[i], rows[i + 2], got); }
+        }
+        expect(failing(failures)).should_be("");
+        styled := markup.parse("[bold red]A[/]b");
+        expect_true(styled.style_at(0).has(style.bold_bit));
+        expect_false(styled.style_at(1).has(style.bold_bit));
+        expect(markup.plain(markup.escape("[bold]x"))).should_be("[bold]x");
+    }
+
+    test "a style sheet: selectors, nesting, variables, and what cannot be read" {
+        sheet := new stylesheet();
+        sheet.add(`
+            /* a comment */
+            \$gap: 2;
+            button, #save { margin: \$gap; }
+            dialog {
+                align: center middle;
+                & > vertical { padding: 1; }
+                label.big:hover { text-style: bold; }
+            }
+        `);
+        expect(sheet.rules.size()).should_be(4);
+        expect(sheet.with_variables("0 \$gap")).should_be("0 2");
+        nested := sheet.rules.at(2).selectors.at(0);
+        expect(nested.parts.size()).should_be(2);
+        expect_true(nested.parts.at(1).child_of_previous);
+        deep := sheet.rules.at(3).selectors.at(0);
+        expect(deep.parts.at(1).kind + "." + deep.parts.at(1).classes.at(0) + ":" + deep.parts.at(1).pseudos.at(0)).should_be("label.big:hover");
+        expect_true(stylesheet.parse_selector("#a").weight > stylesheet.parse_selector("b.c.d").weight);
+        expect_throws<css_exception>() { new stylesheet().add("button { margin: 1;"); };
+        expect_throws<css_exception>() { new stylesheet().add("width: 3;"); };
+        expect_throws<css_exception>() { new stylesheet().add("{ width: 3; }"); };
+    }
+
+    test "the layout: docks, shares of the room, a grid, borders and margins" {
+        p := pilot.run(new boxes(), 40, 24);
+        top := p.widget("top");
+        expect("" + top.x + "," + top.y + " " + top.wide + "x" + top.tall).should_be("0,0 40x2");
+        // 10 fixed, then 30 shared 1 : 2
+        left := p.widget("left"); middle := p.widget("middle"); right := p.widget("right");
+        expect("" + left.wide + " " + middle.wide + " " + right.wide).should_be("10 10 20");
+        expect("" + left.y + " " + left.tall).should_be("2 3");
+        // a grid of 3 columns with a gutter of 1: 38 cells are left for 3 columns; `wide` spans two
+        a := p.widget("a"); wide := p.widget("wide"); c := p.widget("c");
+        expect(wide.x).should_be(a.x + a.wide + 1);
+        expect(wide.wide).should_be(a.wide * 2 + 1 + (40 - 2 - a.wide * 3));
+        expect_true(c.y > a.y);
+        // a border and padding leave the content less room; a margin moves the widget
+        framed := p.widget("framed");
+        expect("" + framed.x + " " + framed.wide + "x" + framed.tall + " " + framed.content_wide + "x" + framed.content_tall).should_be("1 20x5 14x1");
+        expect(p.line(framed.y).trim()).should_be("╭─ Title ──────────╮");
+        expect_true(p.style_at(framed.x, framed.y).foreground!!.same(color.parse("red")));
+        expect_true(p.style_at(0, 0).background!!.same(color.parse("blue")));
+        p.stop();
+    }
+
+    test "scrolling: the wheel, and the focus brings a widget into view" {
+        p := pilot.run(new boxes(), 40, 24);
+        list := p.widget("list");
+        expect(list.max_scroll_y()).should_be(6);
+        expect_true(p.shows("item 1"));
+        expect_false(p.shows("item 9"));
+        p.wheel("list", 1);
+        expect(list.scroll_y).should_be(3);
+        p.widget("item10").focus();
+        p.pause();
+        expect(list.scroll_y).should_be(6);
+        expect_true(p.shows("item 10"));
+        expect_false(p.shows("item 1 "));
+        p.stop();
+    }
+
+    test "a state read in compose builds the widgets again; a theme changes the colours" {
+        tested := new recomposer();
+        p := pilot.run(tested, 30, 10);
+        expect_false(p.shows("name 2"));
+        p.click("more");
+        expect_true(p.shows("name 2"));
+        expect(tested.composed).should_be(2);
+        expect(p.focused()).should_be("more");
+        dark := p.style_at(29, 9).background!!;
+        tested.theme("solarized-light");
+        p.pause();
+        expect_false(p.style_at(29, 9).background!!.same(dark));
+        p.stop();
+    }
+
+    test "keys go to the focused widget first, then to the bindings; a priority binding comes before both" {
+        tested := new stacked();
+        p := pilot.run(tested, 40, 10);
+        expect_true(p.line(9).contains("q Quit"));
+        expect_true(p.line(9).contains("^s Save"));
+        p.press("q", "ctrl+s", "f1");
+        expect(p.one<input>("field").value()).should_be("q");            // the input took the letter
+        expect(tested.pressed.join(",")).should_be("save,help");
+        p.press("tab", "q");
+        expect(tested.pressed.join(",")).should_be("save,help,q");
+        p.stop();
+    }
+
+    test "a screen pushed over another takes the keys, and hands a result back when it is left" {
+        tested := new stacked();
+        p := pilot.run(tested, 40, 10);
+        p.click("open");
+        expect_true(p.shows("second"));
+        expect_false(p.shows("open"));
+        expect(p.focused()).should_be("back");
+        expect_true(tested.find("field") != null);          // a widget of the screen underneath is still found
+        p.press("enter");
+        expect(tested.got).should_be("done");
+        expect_true(p.shows("open"));
+        expect(p.focused()).should_be("open");
+        p.stop();
+    }
+
+    test "rules added while the app runs change the look; an animation runs from 0 to 1 over its time" {
+        clock := test_time();
+        tested := new boxes();
+        p := pilot.run(tested, 40, 24);
+        tested.add_css("#left { width: 4; }");
+        p.pause();
+        expect(p.widget("left").wide).should_be(4);
+        tested.reload_css();
+        p.pause();
+        expect(p.widget("left").wide).should_be(4);
+        reached : double = -1;
+        tested.animate(1, "linear") { t -> reached = t; };
+        clock.advance_mills(500);
+        p.pause();
+        expect_true(reached > 0.4 && reached < 0.6);
+        clock.advance_mills(600);
+        p.pause();
+        expect_true(reached == 1);
+        expect_true(ease.at("in_out_cubic", 0.5) == 0.5 && ease.at("out_cubic", 0.5) > 0.5 && ease.at("in_cubic", 0.5) < 0.5);
+        p.stop();
+    }
+
+    test "timers run on the app's time, and work handed over runs on its thread" {
+        clock := test_time();
+        tested := new ticking();
+        p := pilot.run(tested, 20, 3);
+        clock.advance_seconds(1);
+        p.pause();
+        expect(p.text_of("shown")).should_be("ticks 1");
+        clock.advance_seconds(2);
+        p.pause();
+        expect(tested.once).should_be(1);
+        clock.advance_seconds(5);
+        p.pause();
+        expect(tested.once).should_be(1);
+        tested.on_main { tested.handed++; };
+        expect(tested.handed).should_be(0);
+        p.pause();
+        expect(tested.handed).should_be(1);
+        p.stop();
+    }
+}

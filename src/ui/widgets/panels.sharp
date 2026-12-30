@@ -1,0 +1,304 @@
+mod terminal;
+
+import ( std.io )
+
+/** One page of tabs: its title and the widgets on it. */
+class tab_pane base container {
+    title_words : string = "";
+
+    init { kind("tab_pane"); }
+
+    tab_pane(title_words: string) {
+        self->title_words = title_words;
+    }
+}
+
+/** The row of titles of tabs: left and right change the page, a click on a title shows its page. */
+class tab_bar base widget {
+    protected owner : tabs;
+    private starts := new list<long>();
+    private ends := new list<long>();
+
+    init { kind("tab_bar"); focusable = true; }
+
+    tab_bar(owner: tabs) {
+        self->owner = owner;
+    }
+
+    override def content_height(wide: long) : long { return 2; }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        starts.clear();
+        ends.clear();
+        muted := style.of_color(colors.color("text-muted"));
+        line := style.of_color(colors.color("surface-lighten-3"));
+        c.across(0, 1, c.width, 9473, line);
+        at : long = 1;
+        panes := owner.panes();
+        for(i : long = 0; i < panes.size(); i++) {
+            words := panes.at(i).title_words;
+            size : long = markup.parse(words).cell_len();
+            starts.add(at - 1);
+            ends.add(at + size + 1);
+            if(i == owner.active()) {
+                shade := style.of().bold();
+                if(has_focus()) { shade = shade.reverse(); }
+                c.text(at - 1, 0, " " + markup.plain(words) + " ", shade);
+                c.across(at - 1, 1, size + 2, 9473, style.of_color(colors.color("primary")));
+            } else {
+                c.text(at, 0, markup.plain(words), muted);
+            }
+            at += size + 3;
+        }
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "left") { owner.show_tab(owner.active() - 1); e.stop(); }
+        else if(e.key == "right") { owner.show_tab(owner.active() + 1); e.stop(); }
+        else if(e.key == "home") { owner.show_tab(0); e.stop(); }
+        else if(e.key == "end") { owner.show_tab(owner.panes().size() - 1); e.stop(); }
+        else { base->on_key(e); }
+    }
+
+    override def on_click(e: mouse_event) {
+        column : long = e.x - (content_x - x);
+        for(i : long = 0; i < starts.size(); i++) {
+            if(column >= starts.at(i) && column < ends.at(i)) { owner.show_tab(i); break; }
+        }
+        e.stop();
+    }
+}
+
+/**
+ * Pages with a row of titles above them; one page shows at a time.
+ *
+ *     tabs {
+ *         tab("General") { checkbox("Start at login"); };
+ *         tab("Colours") { select("Theme").options("dark", "light"); };
+ *     }.id("settings").when_changed { at -> remember(at); };
+ *     app.one<tabs>("settings").show_tab(1);          // or show_tab("Colours")
+ *
+ * On the row of titles left and right change the page; a click on a title shows its page.
+ * It sends "tabs.changed" (`number` is the page's position, `text` its title).
+ */
+class tabs base widget {
+    protected bar : tab_bar? = null;
+    protected shown_at : long = 0;
+    protected changed_actions := new list<(long)()>();
+
+    init {
+        kind("tabs");
+        bar = new tab_bar(self);
+        mount(bar!!);
+    }
+
+    /** the pages, in order */
+    def panes() : list<tab_pane> {
+        made := new list<tab_pane>();
+        foreach(child in children) {
+            if(child is tab_pane) { made.add(child as tab_pane); }
+        }
+        return made;
+    }
+
+    /** the position of the page that shows */
+    def active() : long { return shown_at; }
+
+    /** the title of the page that shows */
+    def active_title() : string {
+        all := panes();
+        if(shown_at < 0 || shown_at >= all.size()) { return ""; }
+        return all.at(shown_at).title_words;
+    }
+
+    /** adds a page and gives it back (fill it with pane.mount { ... }) */
+    def add_tab(title_words: string) : tab_pane {
+        made := new tab_pane(title_words);
+        mount(made);
+        arrange_panes();
+        return made;
+    }
+
+    /** shows the page at `position` */
+    def show_tab(position: long) : self {
+        all := panes();
+        if(all.is_empty()) { return self; }
+        if(position < 0) { position = 0; }
+        if(position >= all.size()) { position = all.size() - 1; }
+        changed : bool = position != shown_at;
+        shown_at = position;
+        arrange_panes();
+        if(changed) {
+            foreach(action in changed_actions) { action(shown_at); }
+            post("changed", active_title(), shown_at);
+        }
+        return self;
+    }
+
+    /** shows the page with the title (or the id) `name` */
+    def show_tab(name: string) : self {
+        all := panes();
+        for(i : long = 0; i < all.size(); i++) {
+            if(all.at(i).title_words == name || all.at(i).id_name == name) { return show_tab(i); }
+        }
+        return self;
+    }
+
+    def when_changed(action: (long)()) : self { changed_actions.add(action); return self; }
+
+    protected def arrange_panes() {
+        all := panes();
+        for(i : long = 0; i < all.size(); i++) { all.at(i).shown(i == shown_at); }
+        refresh();
+    }
+}
+
+/**
+ * Several widgets in one place, of which one shows.
+ *
+ *     switcher { vertical { ... }.id("list"); vertical { ... }.id("details"); }.id("pages");
+ *     app.one<switcher>("pages").show_only("details");
+ *
+ * The first child shows at the start.
+ */
+class switcher base widget {
+    protected current : string = "";
+
+    init { kind("switcher"); }
+
+    /** the id of the child that shows */
+    def showing() : string { return current; }
+
+    /** shows the child with the id `id` and hides the others */
+    def show_only(id: string) : self {
+        current = id;
+        foreach(child in children) { child.shown(child.id_name == id); }
+        return self;
+    }
+
+    override def on_mount() {
+        if(current.size() == 0 && children.is_not_empty()) { current = children.first().id_name; }
+        first : bool = true;
+        foreach(child in children) {
+            if(current.size() > 0) { child.shown(child.id_name == current); } else { child.shown(first); }
+            first = false;
+        }
+    }
+}
+
+/** The title line of a collapsible: Enter, Space or a click opens and closes it. */
+class collapsible_title base widget {
+    protected owner : collapsible;
+
+    init { kind("collapsible_title"); focusable = true; }
+
+    collapsible_title(owner: collapsible) {
+        self->owner = owner;
+    }
+
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        mark := "▶ ";
+        if(owner.is_open()) { mark = "▼ "; }
+        c.text(0, 0, mark + markup.plain(owner.title_words), null);
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "enter" || e.key == "space") { owner.flip(); e.stop(); return; }
+        if(e.key == "right") { owner.open(); e.stop(); return; }
+        if(e.key == "left") { owner.close(); e.stop(); return; }
+        base->on_key(e);
+    }
+
+    override def on_click(e: mouse_event) {
+        owner.flip();
+        e.stop();
+    }
+}
+
+/**
+ * A title with content under it that can be folded away.
+ *
+ *     collapsible("Advanced") { checkbox("Verbose"); input("Proxy"); };
+ *     collapsible("Details") { label(details); }.opened();
+ *
+ * Enter, Space or a click on the title opens and closes it. It sends "collapsible.changed" (`number` 1 for open).
+ */
+class collapsible base widget {
+    title_words : string = "";
+    protected head : collapsible_title? = null;
+    /** the widget that holds the content */
+    body : container = new container("collapsible_body");
+    protected unfolded : bool = false;
+
+    init {
+        kind("collapsible");
+        head = new collapsible_title(self);
+        mount(head!!);
+        mount(body);
+        body.hide();
+    }
+
+    collapsible(title_words: string) {
+        self->title_words = title_words;
+    }
+
+    def is_open() : bool { return unfolded; }
+    /** open from the start */
+    def opened() : self { return fold(true); }
+    def open() : self { return fold(true); }
+    def close() : self { return fold(false); }
+    def flip() : self { return fold(!unfolded); }
+
+    private def fold(on: bool) : self {
+        if(unfolded == on) { return self; }
+        unfolded = on;
+        body.shown(on);
+        set_class("open", on);
+        number : long = 0;
+        if(on) { number = 1; }
+        post("changed", title_words, number);
+        return self;
+    }
+}
+
+// ==================================================================== the words
+
+/** pages with a row of titles: tabs { tab("One") { ... }; tab("Two") { ... }; } */
+@suppress("W1001")
+def tabs(block: ()()) : tabs {
+    made := new tabs();
+    widget.composing.add(made);
+    try { block(); } finally { widget.composing.pop_last(); }
+    made.show_tab(0);
+    made.arrange_panes();
+    return add<tabs>(made);
+}
+
+/** one page of the tabs being built, with the widgets of the block on it */
+def tab(title_words: string, block: ()()) : tab_pane {
+    made := new tab_pane(title_words);
+    widget.composing.add(made);
+    try { block(); } finally { widget.composing.pop_last(); }
+    return add<tab_pane>(made);
+}
+
+/** several widgets in one place, of which one shows (show_only(id)) */
+@suppress("W1001")
+def switcher(block: ()()) : switcher {
+    made := new switcher();
+    widget.composing.add(made);
+    try { block(); } finally { widget.composing.pop_last(); }
+    return add<switcher>(made);
+}
+
+/** a title with content under it that folds away */
+@suppress("W1001")
+def collapsible(title_words: string, block: ()()) : collapsible {
+    made := new collapsible(title_words);
+    widget.composing.add(made.body);
+    try { block(); } finally { widget.composing.pop_last(); }
+    return add<collapsible>(made);
+}

@@ -1,0 +1,342 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * Text, or anything renderable, that only shows: the widget under labels, and the one to put a table, a tree or a
+ * panel of this package on a screen.
+ *
+ *     show(terminal.table { column("name"); row("yaml"); });        // a renderable in an app
+ *     label("Ready").id("status");                                   // text
+ *     label { "count: " + count.value };                             // text that follows a state
+ *     app.one<label>("status").update("Saving ...");                 // other words
+ *
+ * The text is wrapped to the widget's width; `text-align` and `content-align` place it. Text may carry markup
+ * ("[bold]Done[/] in [green]3 s[/]", class markup) unless plain() was said.
+ */
+class static_text base widget {
+    protected words : string = "";
+    protected thing : renderable? = null;
+    protected source : ()(string)? = null;
+    protected uses_markup : bool = true;
+
+    init { kind("static"); }
+
+    static_text() { }
+
+    static_text(words: string) {
+        self->words = words;
+    }
+
+    static_text(thing: renderable) {
+        self->thing = thing;
+    }
+
+    static_text(source: ()(string)) {
+        self->source = source;
+    }
+
+    /** shows `words` from now on */
+    def update(words: string) : self {
+        self->words = words;
+        thing = null;
+        source = null;
+        relayout();
+        return self;
+    }
+
+    /** shows `thing` from now on */
+    def update(thing: renderable) : self {
+        self->thing = thing;
+        source = null;
+        relayout();
+        return self;
+    }
+
+    /** the words are shown as they are: brackets are not markup */
+    def plain() : self {
+        uses_markup = false;
+        relayout();
+        return self;
+    }
+
+    /** the words it shows now */
+    def text() : string {
+        if(source != null) {
+            state_reads.reading.add(new state_reader(self, false));
+            try { words = source!!(); } finally { state_reads.reading.pop_last(); }
+        }
+        return words;
+    }
+
+    /** what is drawn: the renderable, or the words as a text in the widget's alignment */
+    protected def shown() : renderable {
+        if(thing != null) { return thing!!; }
+        made : terminal#text = new terminal#text("");
+        if(uses_markup) { made = markup.parse(text()); } else { made = new terminal#text(text()); }
+        how := look.text_align;
+        if(how == "justify") { how = "full"; }
+        made.justified(how);
+        return made;
+    }
+
+    override def content_width() : long {
+        return renderer.measure(shown(), render_options.of(10000)).maximum;
+    }
+
+    override def content_height(wide: long) : long {
+        if(wide <= 0) { return 0; }
+        return renderer.render_lines(shown(), render_options.of(wide), null, false, false).size();
+    }
+
+    override def paint(c: canvas) {
+        if(c.width <= 0) { return; }
+        lines := renderer.render_lines(shown(), render_options.of(c.width), null, false, false);
+        top : long = 0;
+        if(look.content_align_y == "middle") { top = (c.height - lines.size()) / 2; }
+        else if(look.content_align_y == "bottom") { top = c.height - lines.size(); }
+        if(top < 0) { top = 0; }
+        row : long = top;
+        foreach(line in lines) {
+            size : long = segments.get_line_length(line);
+            left : long = 0;
+            if(look.content_align_x == "center") { left = (c.width - size) / 2; }
+            else if(look.content_align_x == "right") { left = c.width - size; }
+            if(left < 0) { left = 0; }
+            c.line(left, row, line);
+            row++;
+        }
+    }
+}
+
+/** A piece of text: label("Name"). Everything a static_text does; style sheets know it as `label`. */
+class label base static_text {
+    init { kind("label"); }
+
+    label(words: string) -> base(words) { }
+    label(source: ()(string)) -> base(source) { }
+}
+
+/**
+ * A button: words, and something to do when it is pressed - by a click, or by Enter or Space while it has the focus.
+ *
+ *     button("Save") { save(); };
+ *     button("Delete") { remove(); }.error();           // also primary(), success(), warning()
+ *     button("Later").id("later");                       // no block: on("button.pressed", "#later") { m -> ... }
+ *
+ * It sends the message "button.pressed".
+ */
+class button base widget {
+    protected words : string = "";
+    protected action : ()()? = null;
+    protected held : bool = false;
+
+    init { kind("button"); focusable = true; }
+
+    button(words: string) {
+        self->words = words;
+    }
+
+    button(words: string, action: ()()) {
+        self->words = words;
+        self->action = action;
+    }
+
+    /** the words on it */
+    def text() : string { return words; }
+
+    /** other words */
+    def update(words: string) : self { self->words = words; relayout(); return self; }
+
+    /** what pressing it does (in place of what it did) */
+    def when_pressed(action: ()()) : self { self->action = action; return self; }
+
+    /** the looks of the kinds of button */
+    def primary() : self { return add_class("primary"); }
+    def success() : self { return add_class("success"); }
+    def warning() : self { return add_class("warning"); }
+    def error() : self { return add_class("error"); }
+    /** no background: only its words */
+    def flat() : self { return add_class("flat"); }
+
+    /** presses the button, as a click does */
+    def press() {
+        if(disabled()) { return; }
+        if(action != null) { action!!(); }
+        post("pressed");
+    }
+
+    override def content_width() : long {
+        return cells.cell_len(words) + 2;
+    }
+
+    override def content_height(wide: long) : long {
+        return 1;
+    }
+
+    override def paint(c: canvas) {
+        shown := markup.parse(words);
+        size : long = shown.cell_len();
+        left : long = (c.width - size) / 2;
+        if(left < 0) { left = 0; }
+        top : long = (c.height - 1) / 2;
+        c.line(left, top, shown.render_segments(""));
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "enter" || e.key == "space") { press(); e.stop(); return; }
+        base->on_key(e);
+    }
+
+    override def on_click(e: mouse_event) {
+        press();
+        e.stop();
+    }
+}
+
+/**
+ * A widget that only holds others. The kinds differ in how they lay their children out and are made by the words:
+ *
+ *     vertical { }          one under the other
+ *     horizontal { }        side by side
+ *     grid(3) { }           in a grid of three columns
+ *     scroll { }            one under the other, with a scrollbar when they do not fit
+ *     center { }            its children in the middle, both ways
+ *     container { }         a plain box that takes all the room it is given
+ */
+class container base widget {
+    init { kind("container"); }
+
+    container() { }
+
+    /** a container style sheets know as `name` */
+    container(name: string) {
+        kind(name);
+    }
+
+    /** the gap between the cells of a grid */
+    def gutter(cells: long) : self { return prop("grid-gutter", "" + cells); }
+    def gutter(vertical: long, horizontal: long) : self { return prop("grid-gutter", "" + vertical + " " + horizontal); }
+    /** the widths of a grid's columns: columns("1fr 2fr 20") */
+    def columns(sizes: string) : self { return prop("grid-columns", sizes); }
+    /** the heights of a grid's rows */
+    def rows(sizes: string) : self { return prop("grid-rows", sizes); }
+}
+
+/** A container that scrolls: it takes the keyboard, and the arrow and page keys move what it shows. */
+class scroll_view base container {
+    init { kind("scroll"); focusable = true; }
+
+    override def on_key(e: key_event) {
+        if(e.key == "up") { scroll_by(0, -1); e.stop(); }
+        else if(e.key == "down") { scroll_by(0, 1); e.stop(); }
+        else if(e.key == "left") { scroll_by(-1, 0); e.stop(); }
+        else if(e.key == "right") { scroll_by(1, 0); e.stop(); }
+        else if(e.key == "pageup") { scroll_page_up(); e.stop(); }
+        else if(e.key == "pagedown") { scroll_page_down(); e.stop(); }
+        else if(e.key == "home") { scroll_home(); e.stop(); }
+        else if(e.key == "end") { scroll_end(); e.stop(); }
+        else { base->on_key(e); }
+    }
+}
+
+/**
+ * The line at the top of a screen with the app's title (and subtitle) in the middle.
+ *
+ *     header();                 // shows app.title
+ *     header("Inbox");          // sets the app's title too
+ *     header().clock();         // the time of day at the right
+ */
+class header base widget {
+    protected with_clock : bool = false;
+    protected ticking : timer? = null;
+
+    init { kind("header"); }
+
+    /** shows the time of day at the right */
+    def clock() : self {
+        with_clock = true;
+        return self;
+    }
+
+    override def on_mount() {
+        if(with_clock) { ticking = app.now().every(1) { refresh(); }; }
+    }
+
+    override def on_unmount() {
+        if(ticking != null) { ticking!!.stop(); }
+    }
+
+    override def content_height(wide: long) : long {
+        return 1;
+    }
+
+    override def paint(c: canvas) {
+        running := app.now();
+        words := running.title;
+        if(running.subtitle.size() > 0) { words = words + " - " + running.subtitle; }
+        c.centered(c.height / 2, words, style.of().bold());
+        if(with_clock) {
+            now := header_clock.words();
+            c.text(c.width - cells.cell_len(now) - 1, c.height / 2, now, null);
+        }
+    }
+}
+
+/**
+ * The line at the bottom of a screen that lists the keys that work right now and what they do: the bindings of the
+ * focused widget, of the widgets around it and of the app (bind("q", "Quit") { }). A click on an entry presses its key.
+ */
+class footer base widget {
+    private starts := new list<long>();
+    private ends := new list<long>();
+    private shown := new list<binding>();
+
+    init { kind("footer"); }
+
+    override def content_height(wide: long) : long {
+        return 1;
+    }
+
+    private static def key_words(key: string) : string {
+        if(io_strings.starts_with(key, "ctrl+")) { return "^" + key.substring(5); }
+        if(key == "escape") { return "esc"; }
+        if(key == "up") { return "↑"; }
+        if(key == "down") { return "↓"; }
+        if(key == "left") { return "←"; }
+        if(key == "right") { return "→"; }
+        return key;
+    }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        key_look := style.of_color(colors.color("footer-key")).bold();
+        starts.clear();
+        ends.clear();
+        shown.clear();
+        seen := new list<string>();
+        at : long = 1;
+        foreach(b in app.now().active_bindings()) {
+            if(!b.shown || b.description.size() == 0 || b.keys.is_empty()) { continue; }
+            if(seen.contains(b.keys.first())) { continue; }
+            seen.add(b.keys.first());
+            starts.add(at);
+            at += c.text(at, 0, key_words(b.keys.first()), key_look);
+            at += c.text(at, 0, " " + b.description, null);
+            ends.add(at);
+            shown.add(b);
+            at += 2;
+        }
+    }
+
+    override def on_click(e: mouse_event) {
+        column : long = e.x - (content_x - x);
+        for(i : long = 0; i < shown.size(); i++) {
+            if(column >= starts.at(i) && column < ends.at(i)) {
+                shown.at(i).action();
+                e.stop();
+                return;
+            }
+        }
+    }
+}

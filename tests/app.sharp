@@ -1,0 +1,141 @@
+mod terminal_tests_app;
+
+import ( std.testing, std.io, terminal, terminal_tests_support )
+
+/**
+ * terminal.app: an app built from the widget words, run by a pilot - what is on the screen, what keys and clicks do,
+ * and how states, styles and layouts reach it.
+ */
+
+class counter base app {
+    count := state(0);
+
+    override def compose() {
+        header("Counter");
+        label { "count: " + count.value }.id("total");
+        horizontal {
+            button("-") { count.value -= 1; }.id("less");
+            button("+") { count.value += 1; }.id("more").primary();
+        }.height(3);
+        footer();
+        bind("q", "Quit") { quit(); };
+    }
+}
+
+class form base app {
+    said := "";
+
+    override def compose() {
+        input("Your name").id("name").max_length(8)
+            .check { words -> (string) if(words == "bad") { return "not that"; } return ""; }
+            .when_submitted { words -> said = words; };
+        checkbox("Remember me").id("remember");
+        toggle().id("dark");
+        radio_set { radio("Small"); radio("Medium"); radio("Large"); }.id("size");
+    }
+}
+
+class picker base app {
+    picked := "";
+
+    override def compose() {
+        option_list {
+            option("Open"); option("Save"); separator(); option("Quit").disabled(); option("Zoom");
+        }.id("menu").when_selected { at, words -> picked = words; };
+        selection_list { option("Bold"); option("Italic"); option("Underline"); }.id("styles");
+        select("Colour").options("Red", "Green", "Blue").id("colour");
+        list_view {
+            list_item { label("Ada"); };
+            list_item { label("Alan"); };
+        }.id("people");
+    }
+}
+
+tests "terminal.app" {
+    test "an app is drawn from its widgets: header, label, buttons, footer" {
+        p := pilot.run(new counter(), 40, 10);
+        expect(p.line(0).trim()).should_be("Counter");
+        expect(p.text_of("total")).should_be("count: 0");
+        expect_true(p.text_of("more").contains("+"));
+        expect(p.line(9).trim()).should_be("q Quit");
+        p.stop();
+    }
+
+    test "a click and the keyboard press buttons, and the label follows the state" {
+        p := pilot.run(new counter(), 40, 10);
+        p.click("more").click("more").click("less");
+        expect(p.text_of("total")).should_be("count: 1");
+        expect(p.focused()).should_be("less");
+        p.press("tab", "enter", "space");
+        expect(p.focused()).should_be("more");
+        expect(p.text_of("total")).should_be("count: 3");
+        p.stop();
+    }
+
+    test "an input takes typing, editing keys, a paste and a click; it checks and submits" {
+        tested := new form();
+        p := pilot.run(tested, 40, 14);
+        name := p.one<input>("name");
+        expect_true(p.text_of("name").contains("Your name"));
+        p.type("ada lovelace");
+        expect(name.value()).should_be("ada love");                 // no more than 8
+        p.press("home", "delete", "A", "end", "backspace", "ctrl+w");
+        expect(name.value()).should_be("Ada ");
+        p.paste("b\nc");
+        expect(name.value()).should_be("Ada b c");
+        p.press("ctrl+a").type("bad");
+        expect(name.problem()).should_be("not that");
+        expect_true(name.has_class("invalid"));
+        p.press("backspace", "enter");
+        expect(tested.said).should_be("ba");
+        p.click("name", 3, 1).type("X");
+        expect(name.value()).should_be("bXa");
+        p.stop();
+    }
+
+    test "lists: the cursor skips what cannot be taken, Enter picks, Space ticks, a select opens over the screen" {
+        tested := new picker();
+        p := pilot.run(tested, 40, 30);
+        menu := p.one<option_list>("menu");
+        p.press("down", "down");
+        expect(menu.highlighted_text()).should_be("Zoom");          // over the separator and the disabled one
+        p.press("up", "enter");
+        expect(tested.picked).should_be("Save");
+        p.press("o");
+        expect(menu.highlighted_text()).should_be("Open");
+
+        p.press("tab", "down", "space", "down", "enter");
+        expect(p.one<selection_list>("styles").ticked_text().join(",")).should_be("Italic,Underline");
+
+        colour := p.one<select>("colour");
+        p.press("tab", "enter");
+        expect_true(colour.is_open());
+        expect_true(p.shows("Blue"));
+        p.press("down", "enter");
+        expect(colour.value()).should_be("Green");
+        expect_false(colour.is_open());
+        expect(p.focused()).should_be("colour");
+        expect_false(p.shows("Blue"));
+
+        p.press("tab", "down", "enter");
+        expect(p.one<list_view>("people").highlighted()).should_be(1);
+        p.stop();
+    }
+
+    test "a checkbox, a toggle and a radio set are changed by keys and clicks" {
+        p := pilot.run(new form(), 40, 14);
+        p.click("remember");
+        expect_true(p.one<checkbox>("remember").is_checked());
+        expect_true(p.text_of("remember").contains("X"));
+        p.press("space");
+        expect_false(p.one<checkbox>("remember").is_checked());
+        p.press("tab", "enter");
+        expect_true(p.one<toggle>("dark").is_on());
+        p.press("tab", "down", "space");
+        sizes := p.one<radio_set>("size");
+        expect(sizes.chosen_text()).should_be("Medium");
+        p.click("radio_button:last-child");
+        expect(sizes.chosen()).should_be(2);
+        p.stop();
+    }
+}

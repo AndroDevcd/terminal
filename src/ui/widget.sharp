@@ -1,0 +1,808 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * A note a widget sends up the tree: "pressed", "changed", "submitted". The widgets around the sender see it in
+ * on_message(), from the sender's parent up to the screen and the app, until one calls stop(); and whoever asked
+ * with on("button.pressed") { ... } gets it.
+ *
+ *     override def on_message(m: message) {
+ *         if(m.name == "button.pressed" && m.from("save")) { save(); m.stop(); }
+ *     }
+ *
+ * `name` is the kind of the sender, a dot, and what happened; `sender` is the widget; `text` and `number` carry what
+ * the widget has to say (an input's text, a list's chosen position); `data` anything else.
+ */
+class message base event {
+    name : string = "";
+    sender : widget;
+    text : string = "";
+    number : long = 0;
+    data : object? = null;
+
+    message(name: string, sender: widget) {
+        self->name = name;
+        self->sender = sender;
+    }
+
+    /** true when the sender has the id `id` */
+    def from(id: string) : bool {
+        return sender.id_name == id;
+    }
+}
+
+/** A key (or several, separated by commas) that runs something, with the words a footer shows for it. */
+class binding {
+    keys := new list<string>();
+    description : string = "";
+    action : ()();
+    /** false: works, but a footer does not list it */
+    shown : bool = true;
+    /** true: asked before the focused widget sees the key */
+    first : bool = false;
+
+    binding(keys: string, description: string, action: ()()) {
+        foreach(key in keys.split(",")) { self->keys.add(key.trim()); }
+        self->description = description;
+        self->action = action;
+    }
+
+    /** not listed in a footer */
+    def hidden() : self { shown = false; return self; }
+
+    /** asked before the focused widget sees the key (a key that must work whatever has the focus) */
+    def priority() : self { first = true; return self; }
+
+    def has(key: string) : bool {
+        return keys.contains(key);
+    }
+}
+
+/**
+ * What a kind of widget may say about itself. Every function here has an answer in class widget; a widget class
+ * gives its own with `override def`. (They are listed apart because only a function declared without a body can be
+ * given anew by a class below.)
+ */
+class widget_ways {
+    /** builds the widgets inside this one: the widget words called here (label(...), button(...) { }) become its children */
+    def compose();
+    /** draws the content: `c` is the room inside the border and padding */
+    def paint(c: canvas);
+    /** the width the content wants, in cells (asked when the width is auto) */
+    def content_width() : long;
+    /** the height the content wants when it is `wide` cells wide (asked when the height is auto) */
+    def content_height(wide: long) : long;
+    /** the widget is part of a running app from now on */
+    def on_mount();
+    /** the widget was taken out */
+    def on_unmount();
+    /** the widget has a new size */
+    def on_resize();
+    /** the keyboard is this widget's from now on / no longer */
+    def on_focus();
+    def on_blur();
+    /** the pointer came over the widget / left it */
+    def on_enter();
+    def on_leave();
+    /** a key, while this widget or one inside it has the focus; stop() the event to keep it */
+    def on_key(e: key_event);
+    /** the mouse over this widget: "down", "up", "move" and the scroll kinds */
+    def on_mouse(e: mouse_event);
+    /** a click on this widget */
+    def on_click(e: mouse_event);
+    /** text was pasted while this widget or one inside it had the focus */
+    def on_paste(e: paste_event);
+    /** a message from a widget inside this one */
+    def on_message(m: message);
+}
+
+/**
+ * One thing on the screen: a label, a button, a container of other widgets. Everything an app shows is a widget,
+ * and the widgets form a tree: the screen holds containers, a container holds its children.
+ *
+ * MAKING ONE. The widget words (label(...), button(...) { }, vertical { }) make widgets and put them into the
+ * widget that is being composed; every setting chains:
+ *
+ *     label("Name").id("name").bold().color("$accent");
+ *     vertical { ... }.border("round", "$primary").title("Settings").padding(1, 2).width(40);
+ *
+ * A WIDGET OF YOUR OWN is a class below widget: compose() for one made of other widgets, paint() for one that draws
+ * itself, and the on_ functions for what it does:
+ *
+ *     class meter base widget {
+ *         level : double = 0;
+ *         init { kind("meter"); }                                  // the name style sheets know it by
+ *         override def content_height(wide: long) : long { return 1; }
+ *         override def paint(c: canvas) { c.fill(0, 0, c.width * level, 1, style.of().on("green")); }
+ *         override def on_click(e: mouse_event) { level = e.x * 1.0 / wide; refresh(); }
+ *     }
+ *
+ * HOW IT LOOKS comes from style sheets (class stylesheet) and from what is set on the widget itself, which wins:
+ * width(), height(), margin(), padding(), border(), color(), background(), bold(), align(), dock(), hide() ...
+ * or any property by name: style("text-align: center; max-width: 60"). The result is `look` (class styling).
+ *
+ * WHERE IT IS: x, y, wide, tall are its place on the screen (border included) after the layout;
+ * content_x, content_y, content_wide, content_tall the room inside border and padding.
+ *
+ * FINDING WIDGETS: find("id") (null when there is none), one<t>("id") (typed, throws when there is none),
+ * query("button.primary") (every widget inside this one a selector picks).
+ */
+class widget base widget_ways {
+    /** the id a style sheet picks it by (`#save`) and find() finds it by; "" for none */
+    id_name : string = "";
+    /** the classes a style sheet picks it by (`.primary`) */
+    class_names := new list<string>();
+    /** the kinds a style sheet knows this widget by: its own first-given name last ("widget", "static", "label") */
+    kinds := new list<string>();
+
+    parent : widget? = null;
+    children := new list<widget>();
+
+    /** how it looks and is laid out, worked out from the style sheets and the widget's own settings */
+    look : styling = new styling();
+    // the widget's own settings, in the order they were made (names and values of declarations)
+    protected own_names := new list<string>();
+    protected own_values := new list<string>();
+    protected needs_style : bool = true;
+
+    /** the place on the screen, border included */
+    x : long = 0;
+    y : long = 0;
+    wide : long = 0;
+    tall : long = 0;
+    /** the room inside border, padding and scrollbars */
+    // (where the layout put it inside its parent's content, before scrolling)
+    protected rel_x : long = 0;
+    protected rel_y : long = 0;
+    protected is_docked : bool = false;
+    protected wide_before : long = -1;
+    protected tall_before : long = -1;
+    content_x : long = 0;
+    content_y : long = 0;
+    content_wide : long = 0;
+    content_tall : long = 0;
+    /** how far the content is scrolled, and how big all of it is */
+    scroll_x : long = 0;
+    scroll_y : long = 0;
+    virtual_wide : long = 0;
+    virtual_tall : long = 0;
+    /** true: when the content grows, the view stays at its end (a log that follows what is written) */
+    stick_to_end : bool = false;
+    protected bar_down : bool = false;
+    protected bar_across : bool = false;
+
+    /** may it have the keyboard? */
+    focusable : bool = false;
+    /** true while it shows that it is busy (loading(true)) */
+    is_loading : bool = false;
+    /** true: clicks go through it to what is under it (its children still take theirs) */
+    click_through : bool = false;
+    /** true once it is part of a running app */
+    mounted : bool = false;
+    protected is_disabled : bool = false;
+    protected is_hovered : bool = false;
+
+    /** the words in the top and bottom border */
+    border_title : string = "";
+    border_subtitle : string = "";
+    /** the words shown beside the pointer while it rests on the widget */
+    tip : string = "";
+
+    bindings := new list<binding>();
+    protected click_actions := new list<(mouse_event)()>();
+    protected key_actions := new list<(key_event)()>();
+    protected mount_actions := new list<()()>();
+    protected message_actions := new list<message_hook>();
+
+    /** the widgets being composed: a widget word puts what it makes into the last one */
+    static composing := new list<widget>();
+
+    init { kinds.add("widget"); }
+
+    // ------------------------------------------------------------------------------------------ what it is called
+
+    /** the name style sheets know this kind of widget by (said once, in an init block of the class) */
+    def kind(name: string) : self {
+        kinds.add(name);
+        return self;
+    }
+
+    /** the name of its kind */
+    def kind() : string {
+        return kinds.last();
+    }
+
+    /** is it of the kind `name`, or of a kind built on it? */
+    def is_kind(name: string) : bool {
+        return kinds.contains(name);
+    }
+
+    /** the id it is found and styled by */
+    def id(name: string) : self {
+        id_name = name;
+        restyle();
+        return self;
+    }
+
+    /** its classes, separated by spaces (in place of the ones it had) */
+    def classes(names: string) : self {
+        class_names.clear();
+        foreach(name in names.split_whitespace()) { class_names.add(name); }
+        restyle();
+        return self;
+    }
+
+    def add_class(name: string) : self {
+        if(!class_names.contains(name)) { class_names.add(name); restyle(); }
+        return self;
+    }
+
+    def remove_class(name: string) : self {
+        if(class_names.contains(name)) { class_names.remove(name); restyle(); }
+        return self;
+    }
+
+    /** the class on when it was off, off when it was on */
+    def toggle_class(name: string) : self {
+        if(class_names.contains(name)) { return remove_class(name); }
+        return add_class(name);
+    }
+
+    /** the class on or off */
+    def set_class(name: string, on: bool) : self {
+        if(on) { return add_class(name); }
+        return remove_class(name);
+    }
+
+    def has_class(name: string) : bool {
+        return class_names.contains(name);
+    }
+
+    /** is the widget in the state a selector writes after a colon (`:hover`, `:focus`, `:disabled` ...)? */
+    def in_state(name: string) : bool {
+        if(name == "focus") { return has_focus(); }
+        if(name == "blur") { return !has_focus(); }
+        if(name == "hover") { return is_hovered; }
+        if(name == "disabled") { return disabled(); }
+        if(name == "enabled") { return !disabled(); }
+        if(name == "focus-within") { return has_focus_within(); }
+        if(name == "can-focus") { return focusable; }
+        if(name == "empty") { return children.is_empty(); }
+        if(name == "dark") { return app.now().colors().is_dark; }
+        if(name == "light") { return !app.now().colors().is_dark; }
+        if(parent != null) {
+            siblings := parent!!.children;
+            at : long = siblings.index_of(self);
+            if(name == "first-child") { return at == 0; }
+            if(name == "last-child") { return at == siblings.size() - 1; }
+            if(name == "even") { return at % 2 == 1; }
+            if(name == "odd") { return at % 2 == 0; }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------------------ how it looks
+
+    /** one property by the name a style sheet uses: prop("text-align", "center") */
+    def prop(name: string, value: string) : self {
+        at : long = own_names.index_of(name);
+        if(at >= 0) { own_names.remove_at(at); own_values.remove_at(at); }
+        own_names.add(name);
+        own_values.add(value);
+        restyle();
+        return self;
+    }
+
+    /** declarations the way a style sheet writes them: style("width: 30; border: round $primary") */
+    def style(declarations: string) : self {
+        foreach(piece in declarations.split(";")) {
+            colon : long = piece.index_of(":");
+            if(colon > 0) { prop(piece.substring(0, colon).trim(), piece.substring(colon + 1).trim()); }
+        }
+        return self;
+    }
+
+    def width(cells: long) : self { return prop("width", "" + cells); }
+    /** "50%", "1fr", "auto", "30" */
+    def width(size: string) : self { return prop("width", size); }
+    def height(lines: long) : self { return prop("height", "" + lines); }
+    def height(size: string) : self { return prop("height", size); }
+    def min_width(cells: long) : self { return prop("min-width", "" + cells); }
+    def max_width(cells: long) : self { return prop("max-width", "" + cells); }
+    def min_height(lines: long) : self { return prop("min-height", "" + lines); }
+    def max_height(lines: long) : self { return prop("max-height", "" + lines); }
+    /** takes a share of the room that is left, in both directions */
+    def grow() : self { prop("width", "1fr"); return prop("height", "1fr"); }
+
+    def margin(all: long) : self { return prop("margin", "" + all); }
+    def margin(vertical: long, horizontal: long) : self { return prop("margin", "" + vertical + " " + horizontal); }
+    def margin(top: long, right: long, bottom: long, left: long) : self { return prop("margin", "" + top + " " + right + " " + bottom + " " + left); }
+    def padding(all: long) : self { return prop("padding", "" + all); }
+    def padding(vertical: long, horizontal: long) : self { return prop("padding", "" + vertical + " " + horizontal); }
+    def padding(top: long, right: long, bottom: long, left: long) : self { return prop("padding", "" + top + " " + right + " " + bottom + " " + left); }
+
+    /** a border: "round", "solid", "heavy", "double", "dashed", "ascii", "tall", "thick", "none" ... */
+    def border(kind: string) : self { return prop("border", kind); }
+    def border(kind: string, color: string) : self { return prop("border", kind + " " + color); }
+    /** the words in the top border */
+    def title(words: string) : self { border_title = words; refresh(); return self; }
+    /** the words in the bottom border */
+    def subtitle(words: string) : self { border_subtitle = words; refresh(); return self; }
+
+    /** the text colour: a name, "#rrggbb", or "$primary" of the theme */
+    def color(value: string) : self { return prop("color", value); }
+    def background(value: string) : self { return prop("background", value); }
+    /** "bold", "italic underline", "none" */
+    def text_style(words: string) : self { return prop("text-style", words); }
+    def bold() : self { return prop("text-style", "bold"); }
+    def italic() : self { return prop("text-style", "italic"); }
+    def underline() : self { return prop("text-style", "underline"); }
+    def dim() : self { return prop("text-style", "dim"); }
+
+    /** where the text sits in its lines: "left", "center", "right", "justify" */
+    def text_align(how: string) : self { return prop("text-align", how); }
+    /** where the content sits in the widget: "center", "middle" */
+    def content_align(across: string, down: string) : self { return prop("content-align", across + " " + down); }
+    /** where the children sit: align("center", "middle") */
+    def align(across: string, down: string) : self { return prop("align", across + " " + down); }
+    /** content and children in the middle, both ways */
+    def center() : self { prop("content-align", "center middle"); return prop("align", "center middle"); }
+
+    /** fixed to an edge of the parent: "top", "bottom", "left", "right" */
+    def dock(edge: string) : self { return prop("dock", edge); }
+    /** painted on top of the widgets of earlier layers */
+    def layer(name: string) : self { return prop("layer", name); }
+    /** moved from its place */
+    def offset(across: long, down: long) : self { return prop("offset", "" + across + " " + down); }
+    /** a scrollbar when the content does not fit */
+    def scrollable() : self { return prop("overflow", "auto"); }
+
+    /** gone: takes no room */
+    def hide() : self { return prop("display", "none"); }
+    def show() : self { return prop("display", "block"); }
+    /** shown or gone */
+    def shown(on: bool) : self { if(on) { return show(); } return hide(); }
+    def is_shown() : bool { return look.display; }
+
+    /** the words shown beside the pointer while it rests on the widget */
+    def tooltip(words: string) : self { tip = words; return self; }
+
+    /** busy or not: while busy the widget is dimmed and something moves in its middle */
+    def loading(on: bool) : self {
+        if(is_loading == on) { return self; }
+        is_loading = on;
+        if(mounted) { app.now().loading_changed(on); }
+        return self;
+    }
+
+    /**
+     * Moves a number of the widget's look from `from` to `to` over `seconds`: animate("offset-x", 40, 0, 0.3),
+     * animate("opacity", 0, 100, 0.5) (opacity, text-opacity and tint in percent), animate("width", 10, 30, 0.2).
+     * The timer it gives stops it early.
+     */
+    def animate(property: string, from: double, to: double, seconds: double) : timer {
+        return animate(property, from, to, seconds, "in_out_cubic");
+    }
+
+    /** the same, eased by name ("linear", "out_cubic", "out_bounce" ...) */
+    def animate(property: string, from: double, to: double, seconds: double, easing: string) : timer {
+        percent : bool = property == "opacity" || property == "text-opacity";
+        return app.now().animate(seconds, easing) { t ->
+            now : long = from + (to - from) * t;
+            if(percent) { prop(property, "" + now + "%"); } else { prop(property, "" + now); }
+        };
+    }
+
+    // ------------------------------------------------------------------------------------------ what it can do
+
+    /** greyed out: no keys, no clicks, for it and everything inside */
+    def disable() : self { is_disabled = true; restyle_tree(); return self; }
+    def enable() : self { is_disabled = false; restyle_tree(); return self; }
+    def enabled(on: bool) : self { is_disabled = !on; restyle_tree(); return self; }
+
+    /** is it, or a widget around it, disabled? */
+    def disabled() : bool {
+        at : widget? = self;
+        while(at != null) {
+            if(at!!.is_disabled) { return true; }
+            at = at!!.parent;
+        }
+        return false;
+    }
+
+    /** does it have the keyboard? */
+    def has_focus() : bool {
+        return mounted && app.now().focused == self;
+    }
+
+    /** does it, or a widget inside it, have the keyboard? */
+    def has_focus_within() : bool {
+        if(!mounted) { return false; }
+        at : widget? = app.now().focused;
+        while(at != null) {
+            if(at!! == self) { return true; }
+            at = at!!.parent;
+        }
+        return false;
+    }
+
+    /** is the pointer over it? */
+    def hovered() : bool { return is_hovered; }
+
+    /** takes the keyboard */
+    def focus() : self {
+        if(mounted) { app.now().focus(self); }
+        return self;
+    }
+
+    /** `keys` ("q", "ctrl+s", "up,k") run `action` while this widget or one inside it has the focus */
+    def bind(keys: string, description: string, action: ()()) : binding {
+        made := new binding(keys, description, action);
+        bindings.add(made);
+        refresh();
+        return made;
+    }
+
+    /** runs `action` for every click on the widget */
+    def when_clicked(action: (mouse_event)()) : self { click_actions.add(action); return self; }
+    /** runs `action` for every key that reaches the widget */
+    def when_key(action: (key_event)()) : self { key_actions.add(action); return self; }
+    /** runs `action` once the widget is part of the running app */
+    def when_mounted(action: ()()) : self { mount_actions.add(action); return self; }
+
+    /**
+     * Runs `action` for the messages called `name` ("button.pressed") from the widgets inside this one; with a
+     * selector only for the senders it picks: on("button.pressed", "#save") { m -> save(); }
+     */
+    def on(name: string, selector: string, action: (message)()) : self {
+        message_actions.add(new message_hook(name, selector, action));
+        return self;
+    }
+
+    def on(name: string, action: (message)()) : self {
+        return on(name, "", action);
+    }
+
+    /** sends a message called "<kind>.<what>" up the tree; returns it for the sender to fill in first is not needed: fill `text`, `number`, `data` through the block */
+    def post(what: string) : message {
+        made := new message(kind() + "." + what, self);
+        deliver(made);
+        return made;
+    }
+
+    /** sends a message with a text and a number */
+    def post(what: string, text: string, number: long) : message {
+        made := new message(kind() + "." + what, self);
+        made.text = text;
+        made.number = number;
+        deliver(made);
+        return made;
+    }
+
+    /** sends `m` up the tree from this widget's parent */
+    def deliver(m: message) {
+        if(!mounted) { return; }
+        at : widget? = self;
+        while(at != null && !m.handled) {
+            foreach(hook in at!!.message_actions) {
+                if(hook.wants(m)) { hook.action(m); }
+            }
+            if(at!! != self && !m.handled) { at!!.on_message(m); }
+            at = at!!.parent;
+        }
+        if(!m.handled) { app.now().message_arrived(m); }
+    }
+
+    // ------------------------------------------------------------------------------------------ the tree
+
+    /** adds `child` as the last widget inside this one */
+    def mount(child: widget) : self {
+        return mount(child, children.size());
+    }
+
+    /** adds `child` at position `at` among the widgets inside this one */
+    def mount(child: widget, at: long) : self {
+        if(child.parent != null) { child.parent!!.children.remove(child); }
+        child.parent = self;
+        if(at < 0) { at = 0; }
+        if(at > children.size()) { at = children.size(); }
+        children.insert(at, child);
+        if(mounted) { child.attach(); }
+        relayout();
+        return self;
+    }
+
+    /** adds what the block makes with the widget words: w.mount { label("more"); button("Ok") { ... }; } */
+    def mount(block: ()()) : self {
+        composing.add(self);
+        try { block(); } finally { composing.pop_last(); }
+        return self;
+    }
+
+    /** takes this widget out of its parent */
+    def remove() {
+        if(parent == null) { return; }
+        above := parent!!;
+        was_mounted : bool = mounted;
+        if(was_mounted) { detach(); }
+        above.children.remove(self);
+        parent = null;
+        above.relayout();
+    }
+
+    /** takes every widget inside this one out */
+    def clear_children() : self {
+        foreach(child in children) {
+            if(child.mounted) { child.detach(); }
+            child.parent = null;
+        }
+        children.clear();
+        relayout();
+        return self;
+    }
+
+    /** builds the inside again: the children go, compose() runs anew */
+    def recompose() : self {
+        kept := "";
+        if(mounted && has_focus_within() && app.now().focused != null) { kept = app.now().focused!!.id_name; }
+        clear_children();
+        run_compose();
+        if(mounted) {
+            foreach(child in children) { child.attach(); }
+            if(kept.size() > 0) {
+                again := find(kept);
+                if(again != null) { again!!.focus(); }
+            }
+        }
+        relayout();
+        return self;
+    }
+
+    protected def run_compose() {
+        composing.add(self);
+        state_reads.reading.add(new state_reader(self, true));
+        try { compose(); } finally { composing.pop_last(); state_reads.reading.pop_last(); }
+    }
+
+    /** this widget and everything inside it becomes part of the running app */
+    protected def attach() {
+        if(mounted) { return; }
+        mounted = true;
+        needs_style = true;
+        run_compose();
+        foreach(child in children) { child.attach(); }
+        on_mount();
+        foreach(action in mount_actions) { action(); }
+        app.now().tree_changed();
+    }
+
+    protected def detach() {
+        if(!mounted) { return; }
+        foreach(child in children) { child.detach(); }
+        app.now().forget(self);
+        on_unmount();
+        mounted = false;
+    }
+
+    /** the widget with the id `id` inside this one (or this one), or null */
+    def find(id: string) : widget? {
+        if(id_name == id) { return self; }
+        foreach(child in children) {
+            found := child.find(id);
+            if(found != null) { return found; }
+        }
+        return null;
+    }
+
+    /** the widget with the id `id` as a `t`; throws no_such_element_exception when there is none */
+    def one<t>(id: string) : t {
+        found := find(id);
+        if(found == null) { throw new no_such_element_exception("there is no widget with the id \"" + id + "\""); }
+        return found!! as t;
+    }
+
+    /** every widget inside this one that `selector` picks ("button", ".primary", "#list > label"), in tree order */
+    def query(selector: string) : list<widget> {
+        made := new list<widget>();
+        chosen := stylesheet.parse_selector(selector);
+        collect(chosen, made);
+        return made;
+    }
+
+    /** the first widget `selector` picks inside this one, or null */
+    def query_one(selector: string) : widget? {
+        found := query(selector);
+        if(found.is_empty()) { return null; }
+        return found.first();
+    }
+
+    private def collect(chosen: css_selector, into: list<widget>) {
+        foreach(child in children) {
+            if(chosen.matches(child)) { into.add(child); }
+            child.collect(chosen, into);
+        }
+    }
+
+    /** this widget and every widget inside it, in tree order */
+    def walk(into: list<widget>) {
+        into.add(self);
+        foreach(child in children) { child.walk(into); }
+    }
+
+    /** the screen this widget is on, or null */
+    def screen() : screen? {
+        at : widget? = self;
+        while(at != null) {
+            if(at!! is screen) { return at!! as screen; }
+            at = at!!.parent;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------------------------------ drawing again
+
+    /** something this widget shows changed: it is painted again */
+    def refresh() : self {
+        if(mounted) { app.now().wants_paint(); }
+        return self;
+    }
+
+    /** the size of this widget may have changed: the layout is done again */
+    def relayout() : self {
+        if(mounted) { app.now().wants_layout(); }
+        return self;
+    }
+
+    /** what a style sheet picks may have changed (a class, a state): the look is worked out again */
+    def restyle() : self {
+        needs_style = true;
+        if(mounted) { app.now().wants_style(); }
+        return self;
+    }
+
+    /** a state this widget read for what it shows has changed */
+    protected def state_changed() {
+        relayout();
+    }
+
+    protected def restyle_tree() {
+        restyle();
+        foreach(child in children) { child.restyle_tree(); }
+    }
+
+    // ------------------------------------------------------------------------------------------ scrolling
+
+    /** how far the content can be scrolled down / across */
+    def max_scroll_y() : long {
+        left : long = virtual_tall - content_tall;
+        if(left < 0) { return 0; }
+        return left;
+    }
+
+    def max_scroll_x() : long {
+        left : long = virtual_wide - content_wide;
+        if(left < 0) { return 0; }
+        return left;
+    }
+
+    /** can the content be scrolled (is there more than fits, and does the widget scroll)? */
+    def scrolls() : bool {
+        return (look.overflow_y != "hidden" && max_scroll_y() > 0) || (look.overflow_x != "hidden" && max_scroll_x() > 0);
+    }
+
+    /** scrolls so that the content's line `down` and column `across` are the first ones shown */
+    def scroll_to(across: long, down: long) : self {
+        if(down > max_scroll_y()) { down = max_scroll_y(); }
+        if(down < 0) { down = 0; }
+        if(across > max_scroll_x()) { across = max_scroll_x(); }
+        if(across < 0) { across = 0; }
+        if(down < max_scroll_y()) { stick_to_end = false; }
+        if(across != scroll_x || down != scroll_y) {
+            scroll_x = across;
+            scroll_y = down;
+            relayout();
+        }
+        return self;
+    }
+
+    def scroll_by(across: long, down: long) : self { return scroll_to(scroll_x + across, scroll_y + down); }
+    def scroll_home() : self { return scroll_to(scroll_x, 0); }
+    def scroll_end() : self { return scroll_to(scroll_x, max_scroll_y()); }
+    def scroll_page_down() : self { return scroll_by(0, content_tall); }
+    def scroll_page_up() : self { return scroll_by(0, 0 - content_tall); }
+
+    /** scrolls the widgets around this one so that it can be seen */
+    def scroll_visible() : self {
+        child : widget = self;
+        above : widget? = parent;
+        top : long = y;
+        left : long = x;
+        while(above != null) {
+            a := above!!;
+            if(a.look.overflow_y != "hidden" || a.look.overflow_x != "hidden") {
+                down : long = a.scroll_y;
+                across : long = a.scroll_x;
+                if(top < a.content_y) { down -= a.content_y - top; }
+                else if(top + tall > a.content_y + a.content_tall) {
+                    down += top + tall - (a.content_y + a.content_tall);
+                    if(tall > a.content_tall) { down -= tall - a.content_tall; }
+                }
+                if(left < a.content_x) { across -= a.content_x - left; }
+                else if(left + wide > a.content_x + a.content_wide && wide <= a.content_wide) {
+                    across += left + wide - (a.content_x + a.content_wide);
+                }
+                before_x : long = a.scroll_x;
+                before_y : long = a.scroll_y;
+                a.scroll_to(across, down);
+                top -= a.scroll_y - before_y;
+                left -= a.scroll_x - before_x;
+            }
+            child = a;
+            above = a.parent;
+        }
+        return self;
+    }
+
+    // ------------------------------------------------------------------------------------------ the answers of a plain widget
+
+    override def compose() { }
+
+    override def paint(c: canvas) { }
+
+    override def content_width() : long {
+        return layout_engine.children_width(self);
+    }
+
+    override def content_height(wide: long) : long {
+        return layout_engine.children_height(self, wide);
+    }
+
+    override def on_mount() { }
+    override def on_unmount() { }
+    override def on_resize() { }
+    override def on_focus() { }
+    override def on_blur() { }
+    override def on_enter() { }
+    override def on_leave() { }
+
+    override def on_key(e: key_event) {
+        foreach(action in key_actions) { action(e); }
+    }
+
+    override def on_mouse(e: mouse_event) { }
+
+    override def on_click(e: mouse_event) {
+        foreach(action in click_actions) { action(e); e.stop(); }
+    }
+
+    override def on_paste(e: paste_event) { }
+
+    override def on_message(m: message) { }
+
+    protected def set_hovered(on: bool) {
+        if(is_hovered == on) { return; }
+        is_hovered = on;
+        restyle_tree();
+        if(on) { on_enter(); } else { on_leave(); }
+    }
+}
+
+/** What on(name, selector) { } remembers. */
+class message_hook {
+    name : string;
+    selector : css_selector? = null;
+    action : (message)();
+
+    message_hook(name: string, selector: string, action: (message)()) {
+        self->name = name;
+        self->action = action;
+        if(selector.size() > 0) { self->selector = stylesheet.parse_selector(selector); }
+    }
+
+    def wants(m: message) : bool {
+        if(m.name != name) { return false; }
+        if(selector == null) { return true; }
+        return selector!!.matches(m.sender);
+    }
+}

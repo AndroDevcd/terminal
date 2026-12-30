@@ -1,0 +1,243 @@
+mod terminal;
+
+import ( std.io, std.io.console, std.system, std.c )
+
+/**
+ * The terminal as an app sees it: something that has a size, sends bytes (keys, the mouse) and takes bytes (what to
+ * show). The real one talks to the console of the system; a test uses headless_driver, which has a size and nothing
+ * else. An app gets the real one by itself; app.run(driver) runs it on another.
+ */
+interface driver {
+    /** takes the terminal over: keys arrive one by one and unechoed, the screen is the app's, the mouse reports */
+    def start();
+    /** gives the terminal back as it was */
+    def stop();
+    def width() : long;
+    def height() : long;
+    /** the bytes the terminal sent, waiting up to `wait` milliseconds for the first; "" when none came */
+    def read(wait: long) : string;
+    /** writes to the terminal, at once */
+    def write(output: string);
+}
+
+/** A terminal that is not there: a size, no keys, and what was written is forgotten. For tests (class pilot). */
+class headless_driver : driver {
+    private wide : long = 80;
+    private tall : long = 24;
+    /** how many times something was written */
+    writes : long = 0;
+    /** what was written last */
+    last : string = "";
+
+    headless_driver(wide: long, tall: long) {
+        self->wide = wide;
+        self->tall = tall;
+    }
+
+    def resize(wide: long, tall: long) {
+        self->wide = wide;
+        self->tall = tall;
+    }
+
+    override def start() { }
+    override def stop() { }
+    override def width() : long { return wide; }
+    override def height() : long { return tall; }
+    override def read(wait: long) : string { return ""; }
+    override def write(output: string) { writes++; last = output; }
+}
+
+/**
+ * The console of the system. On Linux the terminal's line mode and echo are switched off with termios and the input
+ * is read with poll and read; on Windows the console is put into its terminal mode (escape sequences in and out,
+ * UTF-8) and its input records are read with WaitForSingleObject and ReadConsoleInputW. start() switches to the alternate screen, hides the cursor
+ * and asks for mouse, paste and focus reports; stop() undoes all of it, so the shell's screen comes back as it was.
+ */
+class console_driver : driver {
+    extern "unix:c" {
+        static def tcgetattr(fd: c_int, into: char[]) : c_int;
+        static def tcsetattr(fd: c_int, how: c_int, from: char[]) : c_int;
+        static def poll(fds: char[], count: c_ulong, wait: c_int) : c_int;
+        static def read(fd: c_int, into: char[], count: c_size) : c_ssize;
+        static def ioctl(fd: c_int, request: c_ulong, into: char[]) : c_int;
+    }
+
+    extern "windows:kernel32" {
+        static def GetStdHandle(which: c_uint) : pointer;
+        static def GetConsoleMode(handle: pointer, into: char[]) : c_int;
+        static def SetConsoleMode(handle: pointer, mode: c_uint) : c_int;
+        static def GetConsoleScreenBufferInfo(handle: pointer, into: char[]) : c_int;
+        static def WaitForSingleObject(handle: pointer, wait: c_uint) : c_uint;
+        static def ReadConsoleInputW(handle: pointer, into: char[], count: c_uint, got: char[]) : c_int;
+        static def SetConsoleCP(page: c_uint) : c_int;
+        static def SetConsoleOutputCP(page: c_uint) : c_int;
+        static def GetConsoleCP() : c_uint;
+        static def GetConsoleOutputCP() : c_uint;
+    }
+
+    private static const std_input_handle : long = 4294967286;
+    private static const std_output_handle : long = 4294967285;
+
+    private started : bool = false;
+    private windows : bool = false;
+    // Linux: the terminal's settings as they were
+    private saved := new char[64];
+    private have_saved : bool = false;
+    // Windows: the console's modes and code pages as they were
+    private input : long = 0;
+    private output : long = 0;
+    private input_mode : long = 0;
+    private output_mode : long = 0;
+    private input_page : long = 0;
+    private output_page : long = 0;
+    private buffer := new char[4096];
+    private pending_high : long = 0;
+
+    private static def esc() : string { return io_strings.from_char(27); }
+
+    private static def number32(data: char[], at: long) : long {
+        return (data[at] & 255) + (data[at + 1] & 255) * 256 + (data[at + 2] & 255) * 65536 + (data[at + 3] & 255) * 16777216;
+    }
+
+    private static def without(value: long, bits: long) : long {
+        return value - (value & bits);
+    }
+
+    private static def put32(data: char[], at: long, value: long) {
+        data[at] = value & 255;
+        data[at + 1] = (value >> 8) & 255;
+        data[at + 2] = (value >> 16) & 255;
+        data[at + 3] = (value >> 24) & 255;
+    }
+
+    override def start() {
+        if(started) { return; }
+        started = true;
+        windows = platform_info.is_windows();
+        if(windows) {
+            input = GetStdHandle(std_input_handle);
+            output = GetStdHandle(std_output_handle);
+            mode := new char[8];
+            if(GetConsoleMode(input, mode) != 0) { input_mode = number32(mode, 0); }
+            if(GetConsoleMode(output, mode) != 0) { output_mode = number32(mode, 0); }
+            input_page = GetConsoleCP();
+            output_page = GetConsoleOutputCP();
+            // in: no line mode, no echo, no Ctrl+C handling by the console, no selecting with the mouse; window input; escape sequences
+            SetConsoleMode(input, 8 | 128 | 512);
+            // out: processed, escape sequences, no automatic line end at the right edge
+            SetConsoleMode(output, 1 | 4 | 8);
+            SetConsoleCP(65001);
+            SetConsoleOutputCP(65001);
+        } else {
+            if(tcgetattr(0, saved) == 0) {
+                have_saved = true;
+                raw := new char[64];
+                for(i : long = 0; i < 64; i++) { raw[i] = saved[i]; }
+                // c_iflag (0): no break signal, no CR to NL, no parity check, no eighth-bit strip, no Ctrl+S / Ctrl+Q
+                put32(raw, 0, without(number32(raw, 0), 2 | 256 | 16 | 32 | 1024));
+                // c_lflag (12): no echo, no line mode, no signals from keys, no extended input
+                put32(raw, 12, without(number32(raw, 12), 8 | 2 | 1 | 32768));
+                // c_cc starts at 17: VTIME is entry 5, VMIN entry 6 - a read returns with one byte, never waits
+                raw[17 + 5] = 0;
+                raw[17 + 6] = 1;
+                tcsetattr(0, 0, raw);
+            }
+        }
+        write(esc() + "[?1049h" + esc() + "[?25l" + esc() + "[?1000h" + esc() + "[?1002h" + esc() + "[?1003h" + esc() + "[?1006h"
+            + esc() + "[?2004h" + esc() + "[?1004h" + esc() + "[2J" + esc() + "[H");
+    }
+
+    override def stop() {
+        if(!started) { return; }
+        started = false;
+        write(esc() + "[?1004l" + esc() + "[?2004l" + esc() + "[?1006l" + esc() + "[?1003l" + esc() + "[?1002l" + esc() + "[?1000l"
+            + esc() + "[0m" + esc() + "[?25h" + esc() + "[?1049l");
+        if(windows) {
+            SetConsoleMode(input, input_mode as uint);
+            SetConsoleMode(output, output_mode as uint);
+            SetConsoleCP(input_page as uint);
+            SetConsoleOutputCP(output_page as uint);
+        } else if(have_saved) {
+            tcsetattr(0, 0, saved);
+        }
+    }
+
+    override def width() : long {
+        return terminal_probe.width_cells();
+    }
+
+    override def height() : long {
+        return terminal_probe.height_lines();
+    }
+
+    override def read(wait: long) : string {
+        if(wait < 0) { wait = 0; }
+        got : long = 0;
+        if(windows) {
+            if(WaitForSingleObject(input, wait as uint) != 0) { return ""; }
+            return read_records();
+        } else {
+            // struct pollfd: fd (4 bytes), events (2), revents (2); POLLIN is 1
+            fds := new char[8];
+            fds[4] = 1;
+            if(poll(fds, 1, wait as int) <= 0) { return ""; }
+            got = read(0, buffer, sizeof(buffer));
+        }
+        if(got <= 0) { return ""; }
+        made := new char_buffer(got + 1);
+        made.append_range(buffer, 0, got);
+        return made.build();
+    }
+
+    /**
+     * The characters of the key records that are waiting. In its terminal mode the console sends a key as records
+     * that carry the characters of the key's escape sequence one by one (UTF-16); records of other kinds (a key let
+     * go, the window resized, the focus) carry no character and are passed over.
+     */
+    private def read_records() : string {
+        // INPUT_RECORD: 20 bytes. EventType (2 bytes, 1 = key) at 0; for a key: bKeyDown at 4, wRepeatCount at 8,
+        // the character (UTF-16) at 14
+        records := new char[20 * 128];
+        count := new char[8];
+        if(ReadConsoleInputW(input, records, 128, count) == 0) { return ""; }
+        got : long = number32(count, 0);
+        units := new list<long>();
+        for(i : long = 0; i < got; i++) {
+            at : long = i * 20;
+            kind : long = (records[at] & 255) + (records[at + 1] & 255) * 256;
+            if(kind != 1) { continue; }
+            if(number32(records, at + 4) == 0) { continue; }
+            unit : long = (records[at + 14] & 255) + (records[at + 15] & 255) * 256;
+            if(unit == 0) { continue; }
+            repeat : long = (records[at + 8] & 255) + (records[at + 9] & 255) * 256;
+            if(repeat < 1) { repeat = 1; }
+            for(k : long = 0; k < repeat; k++) { units.add(unit); }
+        }
+        if(units.is_empty()) { return ""; }
+        // UTF-16 to code points: a high surrogate and the low one after it make one character
+        points := new list<long>();
+        for(i : long = 0; i < units.size(); i++) {
+            unit : long = units.at(i);
+            if(unit >= 55296 && unit < 56320) {
+                if(i + 1 < units.size()) {
+                    low : long = units.at(i + 1);
+                    points.add(65536 + (unit - 55296) * 1024 + (low - 56320));
+                    i++;
+                } else { pending_high = unit; }
+                continue;
+            }
+            if(unit >= 56320 && unit < 57344) {
+                if(pending_high != 0) { points.add(65536 + (pending_high - 55296) * 1024 + (unit - 56320)); pending_high = 0; }
+                continue;
+            }
+            points.add(unit);
+        }
+        if(points.is_empty()) { return ""; }
+        return code_points.to_string(points.to_array());
+    }
+
+    override def write(output: string) {
+        print(output);
+        flush();
+    }
+}

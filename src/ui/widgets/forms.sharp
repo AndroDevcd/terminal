@@ -1,0 +1,672 @@
+mod terminal;
+
+import ( std.io )
+
+/**
+ * One line of text to type into.
+ *
+ *     input("Your name").id("name");                          // the words shown while it is empty
+ *     input("Password").password();
+ *     input("Age").whole_numbers().max_length(3);
+ *     input("Search").when_changed { words -> filter(words); }.when_submitted { words -> open(words); };
+ *     app.one<input>("name").value()                           // what was typed
+ *
+ * Keys: the characters typed; left, right, home, end; ctrl+left and ctrl+right by words; shift with any of them
+ * selects; backspace, delete; ctrl+w deletes the word before the cursor, ctrl+u to the start, ctrl+k to the end;
+ * ctrl+a selects everything; enter submits. A click puts the cursor there, pasted text goes in at the cursor (its
+ * line ends as spaces). check { words -> ... } says what is wrong with the text ("" for nothing): the message is
+ * kept in problem(), and the input has the class `invalid` while there is one.
+ * It sends "input.changed" and "input.submitted" (the text in the message's `text`).
+ */
+class input base widget {
+    protected points := new list<long>();
+    protected cursor : long = 0;
+    protected anchor : long = -1;
+    protected first_shown : long = 0;
+    protected hint : string = "";
+    protected hidden_text : bool = false;
+    protected most : long = 0;
+    protected allowed : string = "";
+    protected changed_actions := new list<(string)()>();
+    protected submitted_actions := new list<(string)()>();
+    protected checks := new list<(string)(string)>();
+    protected trouble : string = "";
+    protected offered := new list<string>();
+
+    init { kind("input"); focusable = true; }
+
+    input() { }
+
+    input(hint: string) {
+        self->hint = hint;
+    }
+
+    /** what is in it */
+    def value() : string {
+        if(points.is_empty()) { return ""; }
+        return code_points.to_string(points.to_array());
+    }
+
+    /** puts `words` in, the cursor after them */
+    def value(words: string) : self {
+        points.clear();
+        foreach(p in code_points.of(words)) { points.add(p); }
+        cursor = points.size();
+        anchor = -1;
+        was_changed();
+        return self;
+    }
+
+    /** empties it */
+    def clear() : self { return value(""); }
+
+    /** the words shown while it is empty */
+    def placeholder(words: string) : self { hint = words; refresh(); return self; }
+    /** every character shown as a dot */
+    def password() : self { hidden_text = true; refresh(); return self; }
+    /** no more than `count` characters */
+    def max_length(count: long) : self { most = count; return self; }
+    /** only digits and a minus sign */
+    def whole_numbers() : self { allowed = "whole"; return self; }
+    /** only what a number is written with */
+    def numbers() : self { allowed = "number"; return self; }
+
+    /** words to offer: while what is typed starts one of them, its rest shows dimmed, and Right or End takes it */
+    def suggest(words: string...) : self {
+        offered.clear();
+        foreach(one in words) { offered.add(one); }
+        return self;
+    }
+
+    /** the rest of the offered word that what is typed starts, or "" */
+    def suggestion() : string {
+        typed := value();
+        if(typed.size() == 0 || cursor < points.size()) { return ""; }
+        foreach(one in offered) {
+            if(one.size() > typed.size() && io_strings.starts_with(one.to_lower(), typed.to_lower())) { return one.substring(typed.size()); }
+        }
+        return "";
+    }
+
+    /** runs `action` with the text whenever it changes */
+    def when_changed(action: (string)()) : self { changed_actions.add(action); return self; }
+    /** runs `action` with the text when Enter is pressed */
+    def when_submitted(action: (string)()) : self { submitted_actions.add(action); return self; }
+    /** `rule` says what is wrong with a text, or "" */
+    def check(rule: (string)(string)) : self { checks.add(rule); return self; }
+
+    /** what is wrong with the text now, or "" */
+    def problem() : string { return trouble; }
+    def is_valid() : bool { return trouble.size() == 0; }
+
+    /** where the cursor is: the number of characters in front of it */
+    def cursor_at() : long { return cursor; }
+
+    protected def was_changed() {
+        words := value();
+        trouble = "";
+        foreach(rule in checks) {
+            said := rule(words);
+            if(said.size() > 0) { trouble = said; break; }
+        }
+        set_class("invalid", trouble.size() > 0);
+        foreach(action in changed_actions) { action(words); }
+        post("changed", words, 0);
+        refresh();
+    }
+
+    private def fits(p: long) : bool {
+        if(most > 0 && points.size() >= most) { return false; }
+        if(allowed == "whole") { return (p >= '0' && p <= '9') || (p == '-' && cursor == 0 && !points.contains('-')); }
+        if(allowed == "number") {
+            return (p >= '0' && p <= '9') || (p == '-' && cursor == 0 && !points.contains('-')) || ((p == '.') && !points.contains('.'));
+        }
+        return true;
+    }
+
+    private def has_selection() : bool {
+        return anchor >= 0 && anchor != cursor;
+    }
+
+    private def delete_selection() : bool {
+        if(!has_selection()) { anchor = -1; return false; }
+        from : long = anchor;
+        to : long = cursor;
+        if(from > to) { from = cursor; to = anchor; }
+        points.remove_range(from, to);
+        cursor = from;
+        anchor = -1;
+        return true;
+    }
+
+    /** the text that is selected, or "" */
+    def selected_text() : string {
+        if(!has_selection()) { return ""; }
+        from : long = anchor;
+        to : long = cursor;
+        if(from > to) { from = cursor; to = anchor; }
+        return code_points.to_string(points.to_array(), from, to);
+    }
+
+    /** puts `words` in at the cursor, in place of what is selected */
+    def insert(words: string) : self {
+        delete_selection();
+        foreach(p in code_points.of(words)) {
+            if(p == 10 || p == 13 || p == 9) { p = 32; }
+            if(p < 32 || !fits(p)) { continue; }
+            points.insert(cursor, p);
+            cursor++;
+        }
+        was_changed();
+        return self;
+    }
+
+    private static def is_word(p: long) : bool {
+        return (p >= '0' && p <= '9') || (p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || p == '_' || p > 127;
+    }
+
+    private def word_left() : long {
+        at : long = cursor;
+        while(at > 0 && !is_word(points.at(at - 1))) { at--; }
+        while(at > 0 && is_word(points.at(at - 1))) { at--; }
+        return at;
+    }
+
+    private def word_right() : long {
+        at : long = cursor;
+        n : long = points.size();
+        while(at < n && !is_word(points.at(at))) { at++; }
+        while(at < n && is_word(points.at(at))) { at++; }
+        return at;
+    }
+
+    private def move(to: long, selecting: bool) {
+        if(selecting) { if(anchor < 0) { anchor = cursor; } } else { anchor = -1; }
+        if(to < 0) { to = 0; }
+        if(to > points.size()) { to = points.size(); }
+        cursor = to;
+        refresh();
+    }
+
+    override def on_key(e: key_event) {
+        key := e.key;
+        selecting : bool = false;
+        if(io_strings.starts_with(key, "shift+") && !e.is_printable()) { selecting = true; key = key.substring(6); }
+        else if(key.contains("+shift+")) { selecting = true; key = key.replace_all("shift+", ""); }
+        handled : bool = true;
+        if((key == "right" || key == "end") && !selecting && suggestion().size() > 0) { insert(suggestion()); }
+        else if(key == "left") { if(has_selection() && !selecting) { move(min_of(anchor, cursor), false); } else { move(cursor - 1, selecting); } }
+        else if(key == "right") { if(has_selection() && !selecting) { move(max_of(anchor, cursor), false); } else { move(cursor + 1, selecting); } }
+        else if(key == "home" || key == "ctrl+home") { move(0, selecting); }
+        else if(key == "end" || key == "ctrl+end" || key == "ctrl+e") { move(points.size(), selecting); }
+        else if(key == "ctrl+left") { move(word_left(), selecting); }
+        else if(key == "ctrl+right") { move(word_right(), selecting); }
+        else if(key == "ctrl+a") { anchor = 0; cursor = points.size(); refresh(); }
+        else if(key == "backspace") {
+            if(!delete_selection() && cursor > 0) { points.remove_at(cursor - 1); cursor--; }
+            was_changed();
+        }
+        else if(key == "delete" || key == "ctrl+d") {
+            if(!delete_selection() && cursor < points.size()) { points.remove_at(cursor); }
+            was_changed();
+        }
+        else if(key == "ctrl+w") {
+            if(!delete_selection()) { from : long = word_left(); points.remove_range(from, cursor); cursor = from; }
+            was_changed();
+        }
+        else if(key == "ctrl+u") { points.remove_range(0, cursor); cursor = 0; anchor = -1; was_changed(); }
+        else if(key == "ctrl+k") { points.remove_range(cursor, points.size()); anchor = -1; was_changed(); }
+        else if(key == "enter") {
+            words := value();
+            foreach(action in submitted_actions) { action(words); }
+            post("submitted", words, 0);
+        }
+        else if(e.is_printable()) { insert(e.character); }
+        else { handled = false; }
+        if(handled) { e.stop(); } else { base->on_key(e); }
+    }
+
+    private static def max_of(a: long, b: long) : long { if(a > b) { return a; } return b; }
+    private static def min_of(a: long, b: long) : long { if(a < b) { return a; } return b; }
+
+    override def on_paste(e: paste_event) {
+        insert(e.text);
+        e.stop();
+    }
+
+    /** the cells the characters from `from` up to `to` take */
+    private def cells_between(from: long, to: long) : long {
+        if(hidden_text) { return to - from; }
+        total : long = 0;
+        for(i : long = from; i < to; i++) { total += max_of(cells.width_of(points.at(i)), 0); }
+        return total;
+    }
+
+    override def on_mouse(e: mouse_event) {
+        if(e.kind != "down" && !(e.kind == "move" && e.button == 1)) { return; }
+        column : long = e.x - (content_x - x);
+        at : long = first_shown;
+        used : long = 0;
+        while(at < points.size()) {
+            w : long = 1;
+            if(!hidden_text) { w = max_of(cells.width_of(points.at(at)), 0); }
+            if(used + w > column) { break; }
+            used += w;
+            at++;
+        }
+        move(at, e.kind == "move");
+        e.stop();
+    }
+
+    override def content_width() : long {
+        return 20;
+    }
+
+    override def content_height(wide: long) : long {
+        return 1;
+    }
+
+    override def paint(c: canvas) {
+        if(c.width <= 0) { return; }
+        colors := app.now().colors();
+        if(points.is_empty() && !has_focus()) {
+            c.text(0, 0, hint, style.of_color(colors.color("text-muted")));
+            return;
+        }
+        // keep the cursor in view
+        if(cursor < first_shown) { first_shown = cursor; }
+        while(first_shown < cursor && cells_between(first_shown, cursor) >= c.width) { first_shown++; }
+        if(first_shown > points.size()) { first_shown = points.size(); }
+        from : long = -1;
+        to : long = -1;
+        if(has_selection()) { from = min_of(anchor, cursor); to = max_of(anchor, cursor); }
+        chosen := style.of_background(colors.color("selection"));
+        at : long = 0;
+        for(i : long = first_shown; i < points.size() && at < c.width; i++) {
+            p : long = points.at(i);
+            if(hidden_text) { p = 8226; }
+            shade : style? = null;
+            if(i >= from && i < to) { shade = chosen; }
+            if(i == cursor && has_focus()) { shade = style.of().reverse(); }
+            at += c.points(at, 0, new long[] { p }, shade);
+        }
+        if(points.is_empty() && hint.size() > 0) { c.text(0, 0, hint, style.of_color(colors.color("text-muted"))); }
+        rest := suggestion();
+        if(rest.size() > 0 && has_focus()) { c.text(at, 0, rest, style.of_color(colors.color("text-muted"))); }
+        if(has_focus() && cursor >= points.size() && at < c.width) {
+            under : long = 32;
+            if(points.is_empty() && hint.size() > 0) { under = code_points.of(hint)[0]; }
+            if(rest.size() > 0) { under = code_points.of(rest)[0]; }
+            c.points(at, 0, new long[] { under }, style.of().reverse());
+        }
+    }
+}
+
+/**
+ * A line to type into that has a fixed shape: a date, a phone number, a product key.
+ *
+ *     masked_input("9999-99-99").id("date");            // 9: a digit   A: a letter   N: a letter or digit
+ *     masked_input("AA-999").when_submitted { words -> look_up(words); };    // X: a hex digit   *: anything
+ *     app.one<masked_input>("date").value()             // "2026-12-29": what was typed with the fixed characters
+ *
+ * Every other character of the shape is fixed and written by itself. Typing fills the next place (a character that
+ * does not fit there is not taken), Backspace empties the last one, Enter submits. is_complete() says whether every
+ * place is filled. It sends "masked_input.changed" and "masked_input.submitted".
+ */
+class masked_input base widget {
+    protected shape : string = "";
+    protected typed := new list<long>();
+    protected changed_actions := new list<(string)()>();
+    protected submitted_actions := new list<(string)()>();
+
+    init { kind("input"); kind("masked_input"); focusable = true; }
+
+    masked_input(shape: string) {
+        self->shape = shape;
+    }
+
+    private static def is_place(c: long) : bool {
+        return c == '9' || c == 'A' || c == 'N' || c == 'X' || c == '*';
+    }
+
+    private static def fits(place: long, p: long) : bool {
+        digit : bool = p >= '0' && p <= '9';
+        letter : bool = (p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || p > 127;
+        if(place == '9') { return digit; }
+        if(place == 'A') { return letter; }
+        if(place == 'N') { return digit || letter; }
+        if(place == 'X') { return digit || (p >= 'a' && p <= 'f') || (p >= 'A' && p <= 'F'); }
+        return p >= 32;
+    }
+
+    private def places() : long {
+        count : long = 0;
+        foreach(c in code_points.of(shape)) { if(is_place(c)) { count++; } }
+        return count;
+    }
+
+    /** is every place filled? */
+    def is_complete() : bool { return typed.size() >= places(); }
+
+    /** only the characters that were typed */
+    def raw() : string {
+        if(typed.is_empty()) { return ""; }
+        return code_points.to_string(typed.to_array());
+    }
+
+    /** what was typed, with the fixed characters between (up to the last place filled) */
+    def value() : string {
+        made := new list<long>();
+        used : long = 0;
+        foreach(c in code_points.of(shape)) {
+            if(used >= typed.size()) { break; }
+            if(is_place(c)) {
+                made.add(typed.at(used));
+                used++;
+            } else { made.add(c); }
+        }
+        if(made.is_empty()) { return ""; }
+        return code_points.to_string(made.to_array());
+    }
+
+    /** empties it */
+    def clear() : self { typed.clear(); was_changed(); return self; }
+    def when_changed(action: (string)()) : self { changed_actions.add(action); return self; }
+    def when_submitted(action: (string)()) : self { submitted_actions.add(action); return self; }
+
+    private def was_changed() {
+        words := value();
+        foreach(action in changed_actions) { action(words); }
+        post("changed", words, 0);
+        refresh();
+    }
+
+    /** types `words`: each character goes into the next place it fits */
+    def insert(words: string) : self {
+        all := code_points.of(shape);
+        foreach(p in code_points.of(words)) {
+            // the place the next typed character goes to
+            seen : long = 0;
+            place : long = 0;
+            foreach(c in all) {
+                if(is_place(c)) {
+                    if(seen == typed.size()) { place = c; break; }
+                    seen++;
+                }
+            }
+            if(place != 0 && fits(place, p)) { typed.add(p); }
+        }
+        was_changed();
+        return self;
+    }
+
+    override def content_width() : long { return cells.cell_len(shape) + 1; }
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        muted := style.of_color(colors.color("text-muted"));
+        used : long = 0;
+        at : long = 0;
+        cursor_drawn : bool = false;
+        foreach(m in code_points.of(shape)) {
+            if(is_place(m)) {
+                if(used < typed.size()) { at += c.points(at, 0, new long[] { typed.at(used) }, null); }
+                else {
+                    shade : style = muted;
+                    if(!cursor_drawn && has_focus()) { shade = style.of().reverse(); cursor_drawn = true; }
+                    at += c.points(at, 0, new long[] { 95 }, shade);
+                }
+                used++;
+            } else {
+                at += c.points(at, 0, new long[] { m }, muted);
+            }
+        }
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "backspace") { if(typed.is_not_empty()) { typed.pop_last(); was_changed(); } e.stop(); }
+        else if(e.key == "enter") {
+            words := value();
+            foreach(action in submitted_actions) { action(words); }
+            post("submitted", words, 0);
+            e.stop();
+        }
+        else if(e.is_printable()) { insert(e.character); e.stop(); }
+        else { base->on_key(e); }
+    }
+
+    override def on_paste(e: paste_event) {
+        insert(e.text);
+        e.stop();
+    }
+}
+
+/**
+ * A box to tick, with words beside it. Space, Enter or a click ticks and unticks it.
+ *
+ *     checkbox("Remember me").id("remember");
+ *     checkbox("Send reports").checked().when_changed { on -> reports = on; };
+ *     app.one<checkbox>("remember").is_checked()
+ *
+ * It sends "checkbox.changed" (the message's `number` is 1 when ticked, 0 when not).
+ */
+class checkbox base widget {
+    protected words : string = "";
+    protected ticked : bool = false;
+    protected changed_actions := new list<(bool)()>();
+
+    init { kind("toggle_button"); kind("checkbox"); focusable = true; }
+
+    checkbox(words: string) {
+        self->words = words;
+    }
+
+    def is_checked() : bool { return ticked; }
+    /** ticked from the start */
+    def checked() : self { ticked = true; refresh(); return self; }
+    /** ticked or not; the readers are told when that is a change */
+    def check(on: bool) : self {
+        if(ticked == on) { return self; }
+        ticked = on;
+        set_class("on", on);
+        number : long = 0;
+        if(on) { number = 1; }
+        foreach(action in changed_actions) { action(on); }
+        post("changed", words, number);
+        refresh();
+        return self;
+    }
+    /** the other way round */
+    def toggle() : self { return check(!ticked); }
+    def when_changed(action: (bool)()) : self { changed_actions.add(action); return self; }
+    /** the words beside the box */
+    def text() : string { return words; }
+
+    /** the character in the box when it is ticked */
+    protected tick : string = "X";
+
+    override def content_width() : long { return 4 + markup.parse(words).cell_len(); }
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        box_back := colors.color("surface-lighten-3");
+        edge := style.of_color(box_back);
+        inside := style.of_color(colors.color("text-disabled")).on(box_back).bold();
+        if(ticked) { inside = style.of_color(colors.color("success")).on(box_back).bold(); }
+        shown := code_points.of("▐ ▌");
+        if(ticked) { shown = code_points.of("▐" + tick + "▌"); }
+        c.points(0, 0, new long[] { shown[0] }, edge);
+        c.points(1, 0, new long[] { shown[1] }, inside);
+        c.points(2, 0, new long[] { shown[2] }, edge);
+        c.line(4, 0, markup.parse(words).render_segments(""));
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "enter" || e.key == "space") { toggle(); e.stop(); return; }
+        base->on_key(e);
+    }
+
+    override def on_click(e: mouse_event) {
+        toggle();
+        e.stop();
+    }
+}
+
+/**
+ * An on / off switch. Space, Enter or a click flips it.
+ *
+ *     horizontal { label("Dark mode"); toggle().id("dark").when_changed { on -> use_dark(on); }; };
+ *
+ * It sends "toggle.changed" (`number` 1 for on).
+ */
+class toggle base widget {
+    protected lit : bool = false;
+    protected changed_actions := new list<(bool)()>();
+
+    init { kind("toggle"); focusable = true; }
+
+    def is_on() : bool { return lit; }
+    /** on from the start */
+    def turned_on() : self { lit = true; add_class("on"); return self; }
+    /** on or off; the readers are told when that is a change */
+    def turn(on: bool) : self {
+        if(lit == on) { return self; }
+        lit = on;
+        set_class("on", on);
+        number : long = 0;
+        if(on) { number = 1; }
+        foreach(action in changed_actions) { action(on); }
+        post("changed", "", number);
+        refresh();
+        return self;
+    }
+    def flip() : self { return turn(!lit); }
+    def when_changed(action: (bool)()) : self { changed_actions.add(action); return self; }
+
+    override def content_width() : long { return 4; }
+    override def content_height(wide: long) : long { return 1; }
+
+    override def paint(c: canvas) {
+        colors := app.now().colors();
+        track := colors.color("surface-darken-1");
+        c.fill(0, 0, 4, 1, style.of_background(track));
+        if(lit) { c.text(2, 0, "██", style.of_color(colors.color("success")).on(track)); }
+        else { c.text(0, 0, "██", style.of_color(colors.color("surface-lighten-3")).on(track)); }
+    }
+
+    override def on_key(e: key_event) {
+        if(e.key == "enter" || e.key == "space") { flip(); e.stop(); return; }
+        base->on_key(e);
+    }
+
+    override def on_click(e: mouse_event) {
+        flip();
+        e.stop();
+    }
+}
+
+/** One choice of a radio_set: radio("Small") inside radio_set { }. */
+class radio_button base checkbox {
+    init { kind("radio_button"); focusable = false; tick = "●"; }
+
+    radio_button(words: string) -> base(words) { }
+
+    override def on_click(e: mouse_event) {
+        if(parent != null && parent!! is radio_set) {
+            group := parent!! as radio_set;
+            group.choose(group.children.index_of(self));
+            group.focus();
+        }
+        e.stop();
+    }
+}
+
+/**
+ * Choices of which one is taken.
+ *
+ *     radio_set {
+ *         radio("Small"); radio("Medium"); radio("Large");
+ *     }.id("size").choose(1).when_changed { at -> size = at; };
+ *     app.one<radio_set>("size").chosen()                  // the position of the one taken, -1 for none
+ *
+ * Up and down move, Enter or Space take the one the cursor is on, a click takes the one clicked.
+ * It sends "radio_set.changed" (`number` is the position, `text` the words).
+ */
+class radio_set base widget {
+    protected taken : long = -1;
+    protected at : long = 0;
+    protected changed_actions := new list<(long)()>();
+
+    init { kind("radio_set"); focusable = true; }
+
+    /** the position of the choice taken, or -1 */
+    def chosen() : long { return taken; }
+
+    /** the words of the choice taken, or "" */
+    def chosen_text() : string {
+        if(taken < 0 || taken >= children.size()) { return ""; }
+        return (children.at(taken) as radio_button).text();
+    }
+
+    /** takes the choice at `position` */
+    def choose(position: long) : self {
+        if(position < 0 || position >= children.size()) { return self; }
+        at = position;
+        if(taken == position) { return self; }
+        taken = position;
+        for(i : long = 0; i < children.size(); i++) {
+            one := children.at(i) as radio_button;
+            one.ticked = i == position;
+            one.set_class("on", i == position);
+        }
+        mark_cursor();
+        foreach(action in changed_actions) { action(position); }
+        post("changed", chosen_text(), position);
+        refresh();
+        return self;
+    }
+
+    def when_changed(action: (long)()) : self { changed_actions.add(action); return self; }
+
+    private def mark_cursor() {
+        for(i : long = 0; i < children.size(); i++) { children.at(i).set_class("cursor", i == at && has_focus()); }
+    }
+
+    override def on_focus() { mark_cursor(); }
+    override def on_blur() { mark_cursor(); }
+
+    override def on_key(e: key_event) {
+        if(children.is_empty()) { base->on_key(e); return; }
+        if(e.key == "up" || e.key == "left") { at = (at + children.size() - 1) % children.size(); mark_cursor(); e.stop(); }
+        else if(e.key == "down" || e.key == "right") { at = (at + 1) % children.size(); mark_cursor(); e.stop(); }
+        else if(e.key == "enter" || e.key == "space") { choose(at); e.stop(); }
+        else { base->on_key(e); }
+    }
+}
+
+/** a line of text to type into; `hint` shows while it is empty */
+@suppress("W1001")
+def input(hint: string) : input { return add<input>(new input(hint)); }
+@suppress("W1001")
+def input() : input { return add<input>(new input()); }
+/** a line to type into with a fixed shape: masked_input("9999-99-99") */
+@suppress("W1001")
+def masked_input(shape: string) : masked_input { return add<masked_input>(new masked_input(shape)); }
+/** a box to tick with `words` beside it */
+@suppress("W1001")
+def checkbox(words: string) : checkbox { return add<checkbox>(new checkbox(words)); }
+/** an on / off switch */
+@suppress("W1001")
+def toggle() : toggle { return add<toggle>(new toggle()); }
+/** choices of which one is taken: radio_set { radio("A"); radio("B"); } */
+@suppress("W1001")
+def radio_set(block: ()()) : radio_set {
+    made := new radio_set();
+    widget.composing.add(made);
+    try { block(); } finally { widget.composing.pop_last(); }
+    return add<radio_set>(made);
+}
+/** one choice of a radio_set */
+def radio(words: string) : radio_button { return add<radio_button>(new radio_button(words)); }

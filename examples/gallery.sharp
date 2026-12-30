@@ -1,0 +1,129 @@
+mod terminal.examples.gallery;
+
+import ( terminal )
+
+/** Every widget of the package on one screen, in tabs. Ctrl+Q or q leaves. */
+class gallery base app {
+    count := state(0);
+
+    override def css() : string {
+        return `
+            #form { padding: 1 2; }
+            #form > horizontal { height: 3; }
+            #side { width: 30; height: 100%; border-right: solid surface-lighten-2; }
+            .row { height: auto; }
+        `;
+    }
+
+    override def compose() {
+        header("Widget gallery").clock();
+        tabs {
+            tab("Forms") {
+                scroll {
+                    label("[bold]Your details[/]");
+                    input("Name").id("name");
+                    input("Password").password();
+                    input("Age").whole_numbers().max_length(3);
+                    input("Fruit (try: ap)").suggest("apple", "apricot", "banana");
+                    masked_input("9999-99-99");
+                    checkbox("Remember me").checked();
+                    horizontal { label("Dark mode "); toggle().turned_on(); }.classes("row");
+                    radio_set { radio("Small"); radio("Medium"); radio("Large"); }.choose(1);
+                    select("Colour").options("Red", "Green", "Blue");
+                    horizontal {
+                        button("-") { count.value -= 1; };
+                        button("+") { count.value += 1; }.primary();
+                        button("Reset") { count.value = 0; }.warning();
+                        label { "  count: " + count.value };
+                    };
+                }.id("form");
+            };
+            tab("Lists") {
+                horizontal {
+                    option_list { option("Open"); option("Save"); separator(); option("Quit").disabled(); };
+                    selection_list { option("Bold"); option("Italic"); option("Underline"); };
+                    list_view {
+                        list_item { label("[bold]Ada[/]"); label("mathematician"); };
+                        list_item { label("[bold]Alan[/]"); label("logician"); };
+                    };
+                };
+            };
+            tab("Data") {
+                horizontal {
+                    tree_view("project") {
+                        node("src") { node("main.sharp"); node("tools.sharp"); };
+                        node("README.md");
+                    }.id("side");
+                    files := data_table().zebra();
+                    files.columns("Name", "Kind");
+                    files.add_column("Size").right();
+                    for(i : long = 1; i <= 40; i++) { files.add_row("file" + i + ".sharp", "source", "" + (i * 37 % 100) + " kB"); }
+                };
+            };
+            tab("Display") {
+                scroll {
+                    digits("12:45");
+                    loading_bar(100).update(45);
+                    loading_bar();
+                    sparkline(list_of<double>(1, 4, 2, 8, 5, 7, 3, 6, 9, 2, 4, 6));
+                    divider();
+                    link("The Sharp repository", "https://github.com/AndroDevcd/Sharp");
+                    collapsible("More") { label("Hidden until opened."); };
+                    show(terminal.table { column("name"); column("size").right(); row("yaml", "12 kB"); row("markdown", "80 kB"); });
+                    placeholder("a placeholder").height(5);
+                };
+            };
+            tab("Text") {
+                horizontal {
+                    text_area("Write here ...").line_numbers().tab_indents().language("sharp");
+                    scroll { markdown(notes()); };
+                };
+            };
+            tab("Log") {
+                log := log_view();
+                log.write("[green]started[/]");
+                for(i : long = 1; i <= 30; i++) { log.write("line " + i); }
+            };
+        };
+        footer();
+        bind("q", "Quit") { quit(); };
+        bind("t", "Theme") { next_theme(); };
+        bind("f1", "Keys") { show_keys(); };
+        bind("n", "Note") { notify("A note from the gallery", "success", 3); };
+        bind("d", "Dialog") { confirm("Is this a dialog?") { yes -> notify("You said " + yes); }; };
+    }
+
+    def notes() : string {
+        return `
+            # Markdown
+
+            A paragraph with **bold**, *italic*, \`code\` and a [link](https://github.com/AndroDevcd/Sharp).
+
+            - one item
+            - another item
+              1. a numbered one inside
+
+            > A quote.
+
+            | name | size |
+            |------|------|
+            | yaml | 12 kB |
+
+            \`\`\`
+            def main() { println("hi"); }
+            \`\`\`
+        `;
+    }
+
+    at_theme : long = 0;
+
+    def next_theme() {
+        names := terminal#theme.names();
+        at_theme = (at_theme + 1) % names.size();
+        theme(names.at(at_theme));
+    }
+}
+
+def main() {
+    new gallery().run();
+}
